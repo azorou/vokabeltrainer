@@ -5,7 +5,7 @@
 
 /* ================= Benachrichtigungen (Web Push) ================= */
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-const pushConfigured = () => /^[A-Za-z0-9_-]{80,}$/.test(VAPID_PUBLIC_KEY);
+const pushConfigured = () => /^[A-Za-z0-9_-]{80,}$/.test(BK95iNp0UlKjdo4rd3JeZDbudKwgFD3Mka5SJ1bKObFW1zPRw2D9rcu3IKpqsnsvtJ1yuwj29HEHphJRYr0gf3Y);
 const userTimeZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin'; } catch (e) { return 'Europe/Berlin'; } };
 
 function b64urlToBytes(s) {
