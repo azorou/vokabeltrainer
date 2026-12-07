@@ -33,12 +33,13 @@ function setSync(state) {
 }
 
 const dataKey = () => `vokabeltrainer.data.v2.${account.guest ? 'guest' : account.id}`;
-const payload = () => ({ v: 4, pool: vocabularyPool, confirmed: [...confirmedWords], settings, stats, exams });
+const payload = () => ({ v: 5, pool: vocabularyPool, confirmed: [...confirmedWords], settings, stats, exams, areas });
 
 function applyPayloadExtras(data) {
     settings = sanitizeSettings(data && data.settings);
     stats = sanitizeStats(data && data.stats);
     exams = sanitizeExams(data && data.exams);
+    areas = sanitizeAreas(data && data.areas);
 }
 
 function writeCache() {
@@ -170,6 +171,7 @@ async function resolveConflict() {
                     (d.confirmed || []).forEach((w) => confirmedWords.add(String(w)));
                     stats = mergeStats(stats, sanitizeStats(d.stats));
                     sanitizeExams(d.exams).forEach((x) => { if (!exams.some((e) => e.id === x.id)) exams.push(x); });
+                    areas = sanitizeAreas([...areas, ...(Array.isArray(d.areas) ? d.areas : [])]);
                 }
                 syncMeta.base = row.updated_at;
                 syncMeta.dirty = true;
@@ -258,6 +260,7 @@ async function logout() {
     vocabularyPool = [];
     confirmedWords.clear();
     exams = [];
+    areas = [];
     syncMeta = { base: null, dirty: false };
     $('conflict-box').hidden = true;
     showScreen('login');
@@ -336,6 +339,7 @@ async function importBackup(file) {
         if (data.settings) settings = sanitizeSettings(data.settings);
         if (data.stats) stats = mergeStats(stats, sanitizeStats(data.stats));
         sanitizeExams(data.exams).forEach((x) => { if (!exams.some((e) => e.id === x.id)) exams.push(x); });
+        areas = sanitizeAreas([...areas, ...(Array.isArray(data.areas) ? data.areas : [])]);
         rebuildProtected();
         savePool();
         syncSettingsUI();

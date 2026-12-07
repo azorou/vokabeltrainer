@@ -380,7 +380,8 @@ function computeWarnings(e, lang) {
     if (L.sentence && L.sentence.length >= 2) w.push(`Satz unsicher gelesen (${L.sentence.slice(0, 4).join(', ')})`);
     if (lang === 'en' && e.sentence) {
         const stem = stemOf(coreWord(e.term));
-        if (stem.length >= 3 && !letters(e.sentence).some((t) => t.startsWith(stem))) w.push('Das Stichwort kommt im Satz nicht vor');
+        const forms = enForms(coreWord(e.term), /^\s*\*?to\s/i.test(e.term));
+        if (stem.length >= 3 && !letters(e.sentence).some((t) => t.startsWith(stem) || forms.includes(t))) w.push('Das Stichwort kommt im Satz nicht vor');
     }
     if (e.gaps && e.gaps.some((g) => g.n == null)) w.push('Lücke ohne erkannte Nummer: Lösung bitte ergänzen');
     return w;

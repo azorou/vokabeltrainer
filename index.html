@@ -331,6 +331,7 @@
             </label>
             <div class="inline-tools">
                 <button type="button" id="select-btn" class="mini nav-btn">Auswählen</button>
+                <button type="button" id="area-btn" class="mini secondary">Bereich anlegen</button>
                 <button type="button" id="expand-btn" class="mini secondary">Alle öffnen</button>
                 <button type="button" id="collapse-btn" class="mini secondary">Alle schließen</button>
             </div>
@@ -527,6 +528,20 @@
         <p id="mv-msg" class="status" style="color:#c0392b;" role="alert" hidden></p>
         <button type="submit" class="block nav-btn">Verschieben</button>
         <button type="button" id="mv-cancel" class="block secondary">Abbrechen</button>
+    </form>
+</dialog>
+
+<!-- Bereich ohne Vokabeln anlegen -->
+<dialog id="area-dialog" class="mode-dialog" aria-labelledby="area-title">
+    <form id="area-form">
+        <h3 id="area-title">Bereich anlegen</h3>
+        <p style="margin:0 0 8px;">Name des Bereichs <button type="button" class="info-btn" data-info="Ein Bereich darf leer sein. Vokabeln trägst du später mit „+ Vokabel“ ein oder beim Import. Bis zu 3 Ebenen sind möglich (z. B. Unité 1, Volet 2, Module A)." aria-label="Information" aria-expanded="false">i</button></p>
+        <label class="field"><span>Ebene 1</span><input type="text" id="area-1" list="dl-1" autocomplete="off"></label>
+        <label class="field"><span>Ebene 2 (optional)</span><input type="text" id="area-2" list="dl-2" autocomplete="off"></label>
+        <label class="field"><span>Ebene 3 (optional)</span><input type="text" id="area-3" list="dl-3" autocomplete="off"></label>
+        <p id="area-msg" class="status" style="color:#c0392b;" role="alert" hidden></p>
+        <button type="submit" class="block nav-btn">Anlegen</button>
+        <button type="button" id="area-cancel" class="block secondary">Abbrechen</button>
     </form>
 </dialog>
 

@@ -40,6 +40,7 @@ let pendingKind = null;
 let pendingExamId = null;
 let sessionExam = null;
 let exams = [];                     // Prüfungen: {id, name, date, ids, affect, progress}
+let areas = [];                     // Bereiche ohne Vokabeln: {lang, path}
 let selectMode = false;             // Auswahlmodus in den Listen
 const selectedIds = new Set();
 let moveCtx = null;
@@ -232,6 +233,19 @@ function mergeStats(a, b) {
 }
 
 /* ================= Daten bereinigen ================= */
+/** Leere Bereiche (Kategorien ohne Vokabeln): gültige Pfade mit 1 bis 3 Ebenen, ohne Doppelte */
+function sanitizeAreas(arr) {
+    const seen = new Set();
+    return (Array.isArray(arr) ? arr : []).map((a) => {
+        const path = a && Array.isArray(a.path) ? a.path.map((p) => String(p).trim()).filter(Boolean).slice(0, 3) : [];
+        if (!path.length) return null;
+        const lang = a.lang === 'fr' ? 'fr' : 'en';
+        const key = `${lang}|${path.join('>')}`;
+        if (seen.has(key)) return null;
+        seen.add(key);
+        return { lang, path };
+    }).filter(Boolean);
+}
 function sanitizePool(arr) {
     const strs = (x) => (Array.isArray(x) ? x.map(String).slice(0, 20) : []);
     return (Array.isArray(arr) ? arr : []).map((v) => {

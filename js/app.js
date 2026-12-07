@@ -420,6 +420,9 @@ function init() {
     $('sel-exam').addEventListener('click', openPickExam);
     $('sel-delete').addEventListener('click', deleteSelected);
     $('move-form').addEventListener('submit', (e) => { e.preventDefault(); confirmMove(); });
+    $('area-btn').addEventListener('click', () => openAreaDialog([]));
+    $('area-form').addEventListener('submit', (e) => { e.preventDefault(); confirmArea(); });
+    $('area-cancel').addEventListener('click', () => $('area-dialog').close());
     $('mv-cancel').addEventListener('click', () => { moveCtx = null; $('move-dialog').close(); });
     $('mv-existing').addEventListener('change', (e) => {
         if (!e.target.value) return;
@@ -469,6 +472,7 @@ function init() {
         clearTimeout(clearTimer);
         clearTimer = null;
         vocabularyPool = vocabularyPool.filter((v) => v.lang !== currentLang);
+        areas = areas.filter((a) => a.lang !== currentLang);
         rebuildProtected();
         savePool();
         refreshAll();

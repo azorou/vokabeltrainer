@@ -8,6 +8,7 @@ function updatePathSuggest() {
     for (let i = 0; i < 3; i++) {
         const set = new Set();
         langPool().forEach((v) => { if (v.path[i]) set.add(v.path[i]); });
+        areas.forEach((a) => { if (a.lang === currentLang && a.path[i]) set.add(a.path[i]); });
         const dl = $(`dl-${i + 1}`);
         dl.replaceChildren();
         [...set].sort(naturalCompare).forEach((p) => {
@@ -18,7 +19,8 @@ function updatePathSuggest() {
     }
 }
 
-function buildTree(items) {
+/** Baum aus Vokabeln; extraPaths (leere Bereiche) legen zusätzlich Knoten ohne Vokabeln an */
+function buildTree(items, extraPaths = []) {
     const root = { name: '', children: new Map(), items: [] };
     items.forEach((v) => {
         let node = root;
@@ -27,6 +29,13 @@ function buildTree(items) {
             node = node.children.get(seg);
         });
         node.items.push(v);
+    });
+    extraPaths.forEach((path) => {
+        let node = root;
+        path.forEach((seg) => {
+            if (!node.children.has(seg)) node.children.set(seg, { name: seg, children: new Map(), items: [] });
+            node = node.children.get(seg);
+        });
     });
     return root;
 }
@@ -51,14 +60,19 @@ function renameSection(prefix) {
     const name = input.trim();
     if (!name || name === old) return;
     langPool().forEach((v) => { if (matchesPrefix(v, prefix)) v.path[prefix.length - 1] = name; });
+    areas.forEach((a) => { if (a.lang === currentLang && matchesPrefix(a, prefix)) a.path[prefix.length - 1] = name; });
+    areas = sanitizeAreas(areas);
     savePool();
     refreshAll();
 }
 function deleteSection(prefix) {
     const hit = langPool().filter((v) => matchesPrefix(v, prefix));
-    if (!hit.length) return;
-    if (!confirm(`„${prefix.join(' › ')}“ mit ${hit.length} Vokabeln löschen?`)) return;
+    const aHit = areas.filter((a) => a.lang === currentLang && matchesPrefix(a, prefix));
+    if (!hit.length && !aHit.length) return;
+    const ask = hit.length ? `„${prefix.join(' › ')}“ mit ${hit.length} Vokabeln löschen?` : `Den leeren Bereich „${prefix.join(' › ')}“ löschen?`;
+    if (!confirm(ask)) return;
     vocabularyPool = vocabularyPool.filter((v) => !hit.includes(v));
+    areas = areas.filter((a) => !aHit.includes(a));
     rebuildProtected();
     savePool();
     refreshAll();
@@ -121,11 +135,12 @@ function deleteSelected() {
 /* ---- Kategorien verschieben, Vokabeln in Kategorien eintragen ---- */
 function moveSection(prefix, parent) {
     if (parent.length >= prefix.length && prefix.every((p, i) => parent[i] === p)) return 'Eine Kategorie kann nicht in sich selbst verschoben werden.';
-    const hits = langPool().filter((v) => matchesPrefix(v, prefix));
+    const hits = [...langPool().filter((v) => matchesPrefix(v, prefix)), ...areas.filter((a) => a.lang === currentLang && matchesPrefix(a, prefix))];
     if (!hits.length) return 'In dieser Kategorie sind keine Vokabeln.';
     const newPaths = hits.map((v) => [...parent, ...v.path.slice(prefix.length - 1)]);
     if (newPaths.some((p) => p.length > 3)) return 'Zu tief verschachtelt: Es sind höchstens 3 Ebenen möglich.';
     hits.forEach((v, i) => { v.path = newPaths[i]; });
+    areas = sanitizeAreas(areas);
     return '';
 }
 function openMoveDialog(kind, info = {}) {
@@ -137,7 +152,7 @@ function openMoveDialog(kind, info = {}) {
     first.textContent = 'Bestehende Kategorie wählen...';
     sel.append(first);
     const seen = new Set();
-    langPool().forEach((v) => v.path.forEach((_, i) => {
+    [...langPool(), ...areas.filter((a) => a.lang === currentLang)].forEach((v) => v.path.forEach((_, i) => {
         const p = v.path.slice(0, i + 1);
         const k = p.join(' › ');
         if (seen.has(k)) return;
@@ -176,6 +191,29 @@ function confirmMove() {
     selectMode = false;
     selectedIds.clear();
     refreshAll();
+}
+/* ---- Bereiche ohne Vokabeln anlegen ---- */
+function openAreaDialog(prefix = []) {
+    [0, 1, 2].forEach((i) => setVal(`area-${i + 1}`, prefix[i] || ''));
+    $('area-msg').hidden = true;
+    $('area-title').textContent = prefix.length ? `Unterbereich in „${prefix.join(' › ')}“ anlegen` : 'Bereich anlegen';
+    $('area-dialog').showModal();
+    $(`area-${Math.min(prefix.length, 2) + 1}`).focus();
+}
+function confirmArea() {
+    const path = [1, 2, 3].map((i) => $(`area-${i}`).value.trim()).filter(Boolean);
+    const msg = (t) => { const el = $('area-msg'); el.textContent = t; el.hidden = !t; };
+    if (!path.length) return msg('Bitte mindestens die erste Ebene ausfüllen.');
+    const exists = areas.some((a) => a.lang === currentLang && a.path.join('>') === path.join('>'))
+        || langPool().some((v) => path.every((p, i) => v.path[i] === p));
+    if (exists) return msg('Diesen Bereich gibt es schon.');
+    areas.push({ lang: currentLang, path });
+    areas = sanitizeAreas(areas);
+    $('area-dialog').close();
+    path.forEach((_, i) => openSections.add(path.slice(0, i + 1).join(' › ')));   // Eltern öffnen, damit der neue Bereich sichtbar ist
+    savePool();
+    refreshAll();
+    setStatus(`Bereich „${path.join(' › ')}“ angelegt. Mit „+ Vokabel“ trägst du Vokabeln ein.`, 'ok');
 }
 function addToSection(prefix) {
     showTab('add');
@@ -435,9 +473,18 @@ function renderNode(node, prefix, openAll) {
             iconButton('Umbenennen', `„${child.name}“ umbenennen`, () => renameSection(path)),
             iconButton('Verschieben', `„${child.name}“ verschieben`, () => openMoveDialog('section', { prefix: path })),
             iconButton('+ Vokabel', `Vokabel in „${child.name}“ hinzufügen`, () => addToSection(path)),
+            ...(path.length < 3 ? [iconButton('+ Unterbereich', `Unterbereich in „${child.name}“ anlegen`, () => openAreaDialog(path))] : []),
             iconButton('Löschen', `„${child.name}“ löschen`, () => deleteSection(path))
         );
-        frag.append(makeSection(child.name, path.join(' › '), countItems(child), (body) => body.append(renderNode(child, path, openAll)), acts));
+        frag.append(makeSection(child.name, path.join(' › '), countItems(child), (body) => {
+            body.append(renderNode(child, path, openAll));
+            if (!child.items.length && !child.children.size) {
+                const hint = document.createElement('p');
+                hint.className = 'lead';
+                hint.textContent = 'Noch leer. Mit „+ Vokabel“ trägst du Vokabeln ein.';
+                body.append(hint);
+            }
+        }, acts));
     });
 
     if (!prefix.length && node.items.length) {
@@ -453,9 +500,10 @@ function renderLists() {
     const tree = $('list-tree');
     tree.replaceChildren();
     const empty = $('list-empty');
-    empty.hidden = items.length > 0;
+    const areaPaths = !q && !onlyWarn ? areas.filter((a) => a.lang === currentLang).map((a) => a.path) : [];
+    empty.hidden = items.length > 0 || areaPaths.length > 0;
     empty.textContent = all.length ? 'Keine Treffer.' : `Noch keine ${LANGS[currentLang].adj} Vokabeln. Füge sie im Tab „Hinzufügen“ hinzu.`;
-    tree.append(renderNode(buildTree(items), [], !!q || onlyWarn));
+    tree.append(renderNode(buildTree(items, areaPaths), [], !!q || onlyWarn));
     updateAddLabels();
     updateWarnCount();
     updateSelectBar();

@@ -150,9 +150,54 @@ function altList(a) {
     return parts;
 }
 
+/* ---- Unregelmäßige französische Verben (Formen, die frForms nicht erzeugen kann) ---- */
+const FR_IRREG = {
+    avoir: 'ai as a avons avez ont avais avait avions aviez avaient aurai auras aura aurons aurez auront aurais aurait auraient aie aies ait ayons ayez aient eu eue eus eues ayant',
+    être: 'suis es est sommes êtes sont étais était étions étiez étaient serai seras sera serons serez seront serais serait seraient sois soit soyons soyez soient été étant',
+    aller: 'vais vas va allons allez vont allais allait allions alliez allaient irai iras ira irons irez iront irais irait iraient aille ailles aillent allé allée allés allées allant',
+    faire: 'fais fait faisons faites font faisais faisait faisions faisiez faisaient ferai feras fera ferons ferez feront ferais ferait feraient fasse fasses fassions fassiez fassent faite faits faites faisant',
+    pouvoir: 'peux peut pouvons pouvez peuvent pouvais pouvait pouvions pouviez pouvaient pourrai pourras pourra pourrons pourrez pourront pourrais pourrait pourraient puisse puisses puissions puissiez puissent pu pouvant',
+    vouloir: 'veux veut voulons voulez veulent voulais voulait voulions vouliez voulaient voudrai voudras voudra voudrons voudrez voudront voudrais voudrait voudraient veuille veuillent voulu voulant',
+    savoir: 'sais sait savons savez savent savais savait savions saviez savaient saurai sauras saura saurons saurez sauront saurais saurait sauraient sache saches sachent su sachant',
+    devoir: 'dois doit devons devez doivent devais devait devions deviez devaient devrai devras devra devrons devrez devront devrais devrait devraient doive doives doivent dû due dus dues devant',
+    venir: 'viens vient venons venez viennent venais venait venions veniez venaient viendrai viendras viendra viendrons viendrez viendront viendrais viendrait viendraient vienne viennes venu venue venus venues venant',
+    tenir: 'tiens tient tenons tenez tiennent tenais tenait tenions teniez tenaient tiendrai tiendras tiendra tiendrons tiendrez tiendront tiendrais tiendrait tiendraient tienne tiennes tenu tenue tenus tenues tenant',
+    prendre: 'prends prend prenons prenez prennent prenais prenait prenions preniez prenaient prendrai prendras prendra prendrons prendrez prendront prendrais prendrait prendraient prenne prennes pris prise prises prenant',
+    voir: 'vois voit voyons voyez voient voyais voyait voyions voyiez voyaient verrai verras verra verrons verrez verront verrais verrait verraient voie voies vu vue vus vues voyant',
+    dire: 'dis dit disons dites disent disais disait disions disiez disaient dirai diras dira dirons direz diront dirais dirait diraient dise dises dits dite disant',
+    mettre: 'mets met mettons mettez mettent mettais mettait mettions mettiez mettaient mettrai mettras mettra mettrons mettrez mettront mettrais mettrait mettraient mette mettes mis mise mises mettant',
+    partir: 'pars part partons partez partent partais partait partions partiez partaient partirai partiras partira partirons partirez partiront partirais partirait partiraient parte partes parti partie partis parties partant',
+    sortir: 'sors sort sortons sortez sortent sortais sortait sortions sortiez sortaient sortirai sortiras sortira sortirons sortirez sortiront sortirais sortirait sortiraient sorte sortes sorti sortie sortis sorties sortant',
+    connaître: 'connais connaît connaissons connaissez connaissent connaissais connaissait connaîtrai connaîtra connaîtront connaisse connu connue connus connues connaissant',
+    croire: 'crois croit croyons croyez croient croyais croyait croirai croira croiront croie cru crue crus crues croyant',
+    lire: 'lis lit lisons lisez lisent lisais lisait lirai lira liront lise lu lue lus lues lisant',
+    écrire: 'écris écrit écrivons écrivez écrivent écrivais écrivait écrirai écrira écriront écrive écrite écrits écrites écrivant',
+    ouvrir: 'ouvre ouvres ouvrons ouvrez ouvrent ouvrais ouvrait ouvrirai ouvrira ouvriront ouvert ouverte ouverts ouvertes ouvrant',
+    offrir: 'offre offres offrons offrez offrent offrais offrait offrirai offrira offriront offert offerte offerts offertes offrant',
+    boire: 'bois boit buvons buvez boivent buvais buvait boirai boira boiront boive bu bue bus bues buvant',
+    recevoir: 'reçois reçoit recevons recevez reçoivent recevais recevait recevrai recevra recevront reçoive reçu reçue reçus reçues recevant',
+    suivre: 'suis suit suivons suivez suivent suivais suivait suivrai suivra suivront suive suivi suivie suivis suivies suivant',
+    vivre: 'vis vit vivons vivez vivent vivais vivait vivrai vivra vivront vive vécu vécue vécus vécues vivant',
+    courir: 'cours court courons courez courent courais courait courrai courra courront coure couru courue courus courues courant'
+};
+const FR_IRREG_ROOTS = ['venir', 'tenir', 'prendre', 'mettre'];   // auch mit Vorsilbe: devenir, retenir, comprendre, permettre
+function frIrregular(core) {
+    let list = FR_IRREG[core];
+    if (list) return [core, ...list.split(' ')];
+    for (const root of FR_IRREG_ROOTS) {
+        if (core.length > root.length + 1 && core.endsWith(root)) {
+            const pre = core.slice(0, -root.length);
+            return [core, ...FR_IRREG[root].split(' ').map((f) => pre + f)];
+        }
+    }
+    return null;
+}
+
 /* ---- Lücken-Lösungen mit dem Wörterbuch vorschlagen (Französisch) ---- */
 /** Gebeugte Formen des Stichworts (Verb, Nomen, Adjektiv); nur echte Wörterbuchwörter bleiben übrig */
 function frForms(core) {
+    const irr = frIrregular(core);
+    if (irr) return irr;
     const forms = new Set([core]);
     const add = (stem, ends) => ends.forEach((e) => forms.add(stem + e));
     if (/er$/.test(core) && core.length > 3) {
@@ -291,6 +336,96 @@ function frAcceptForms(item, idx, answer) {
     return list;
 }
 
+/* ---- Geteilte Wendungen: "avoir qc en poche" steht im Satz als "j'ai (mon bac) en poche" ---- */
+const PLACEHOLDER = '(?<![\\p{L}])(?:sb|sth|qn|qc|jdn|jdm|jmdn|jmdm|jmd|etw)(?![\\p{L}])';
+/** Feste Teile eines Stichworts, getrennt durch Platzhalter: "avoir qc en poche" ergibt [["avoir"], ["en", "poche"]] */
+function termSegments(term) {
+    const t = String(term).toLowerCase().replace(/’/g, "'").replace(/\([^)]*\)?/g, ' ')
+        .replace(new RegExp(`${PLACEHOLDER}(?:\\s*/\\s*${PLACEHOLDER})*`, 'gu'), '|');
+    const segs = t.split('|').map((x) => (x.split('/')[0].match(/\p{L}+/gu) || [])).filter((w) => w.length);
+    if (segs.length) {   // führende Wörter, die nicht zum Verb gehören (to, se, Artikel)
+        while (segs[0].length > 1 && /^(?:to|se|s|le|la|les|l|un|une|a|an|the)$/.test(segs[0][0])) segs[0].shift();
+    }
+    return segs;
+}
+/** Findet die (gebeugte, evtl. geteilte) Wendung im Satz; liefert Wort-Positionen und die zugehörigen Treffer */
+function findPhrase(item) {
+    if (!item.sentence || (item.lang !== 'en' && item.lang !== 'fr')) return null;
+    const segs = termSegments(item.term);
+    if (!segs.length) return null;
+    const core = segs[0][0];
+    const isFrVerb = item.lang === 'fr' && /(er|ir|re|oir)$/.test(core) && core.length > 3;
+    if (segs.length < 2 && (core.length < 4 || (item.lang === 'en'))) return null;   // Einzelwörter: Englisch macht makeGap
+    const forms = new Set(item.lang === 'en' ? enForms(core, /^\s*\*?to\s/i.test(item.term)) : (isFrVerb || FR_IRREG[core] ? frForms(core) : [core, core + 's', core + 'x', core + 'e', core + 'es']));
+    const toks = [...item.sentence.matchAll(/\p{L}+/gu)].map((m) => ({ w: m[0].toLowerCase(), s: m.index, e: m.index + m[0].length }));
+    const at = (words, j) => words.every((w, k) => toks[j + k] && toks[j + k].w === w);
+    const MAXGAP = 5;
+    for (let i = 0; i < toks.length; i++) {
+        if (!forms.has(toks[i].w)) continue;
+        const matched = new Set([i]);
+        let end = i;
+        if (segs[0].length > 1) {
+            if (segs.length < 2) { if (!at(segs[0].slice(1), i + 1)) continue; }   // Rest des Verbteils muss direkt folgen
+            else { if (!at(segs[0].slice(1), i + 1)) continue; segs[0].slice(1).forEach((_, k) => matched.add(i + 1 + k)); end = i + segs[0].length - 1; }
+        }
+        let ok = true;
+        for (let si = 1; si < segs.length && ok; si++) {
+            let found = -1;
+            for (let j = end + 1; j <= end + 1 + MAXGAP && j < toks.length; j++) if (at(segs[si], j)) { found = j; break; }
+            if (found < 0) { ok = false; break; }
+            segs[si].forEach((_, k) => matched.add(found + k));
+            end = found + segs[si].length - 1;
+        }
+        if (ok) return { from: i, to: segs.length < 2 ? i : end, toks, matched, core, forms: [...forms] };
+    }
+    return null;
+}
+/** Lückentext für Wendungen: Verb und feste Teile werden zur Lücke, Eingeschobenes steht in der Lösung in Klammern (optional) */
+function makePhraseGap(item) {
+    const r = findPhrase(item);
+    if (!r) return null;
+    const { from, to, toks, matched, core } = r;
+    const s = item.sentence;
+    let ans = '';
+    let i = from;
+    while (i <= to) {
+        const isM = matched.has(i);
+        let j = i;
+        while (j + 1 <= to && matched.has(j + 1) === isM) j++;
+        const piece = s.slice(toks[i].s, toks[j].e);
+        ans += (ans ? ' ' : '') + (isM ? piece : `(${piece})`);
+        i = j + 1;
+    }
+    const text = s.slice(0, toks[from].s) + GAP + s.slice(toks[to].e);
+    const verbLen = toks[from].e - toks[from].s;
+    // Auch ein davorstehendes Pronomen darf mit eingegeben werden (j'ai ...)
+    const prevTok = from > 0 ? toks[from - 1] : null;
+    const sep = prevTok ? s.slice(prevTok.e, toks[from].s) : '';
+    const pre = prevTok && /^[’']?$/.test(sep) && prevTok.w.length <= 4 ? s.slice(prevTok.s, toks[from].s) : '';
+    const answers = [ans];
+    const alts = pre ? parenVariants(pre + ans) : [];
+    // andere zur Person passende Formen des Verbs
+    let forms = r.forms.filter((f) => f !== toks[from].w);
+    if (item.lang === 'fr') {
+        const prev = prevTok ? prevTok.w + (/^[’']$/.test(sep) ? "'" : '') : '';
+        const ctx = frFormsForContext(core, prev);
+        forms = forms.filter((f) => ctx.includes(f));
+    }
+    const formAnswers = forms.flatMap((f) => parenVariants(f + ans.slice(verbLen)));
+    return { text, answers, alts: [alts], forms: [formAnswers], blanks: 1, auto: false };
+}
+/** Zur Umgebung (davorstehendes Pronomen, Artikel, Hilfsverb) passende französische Formen */
+function frFormsForContext(core, prev) {
+    let forms = frForms(core);
+    if (hasDict('fr')) { const known = forms.filter((f) => wordKnown(f, 'fr')); if (known.length) forms = known; }
+    const ranked = rankForms(forms, core, prev);
+    const top = ranked[0].s;
+    let list = ranked.filter((r) => top > 0 ? r.s > 0 : true).map((r) => r.f);
+    const pf = PERSON_FORMS.find(([re]) => re.test(prev));
+    if (pf) list = list.filter((f) => pf[1].test(f) && !(pf[2] && pf[2].test(f)));
+    return list;
+}
+
 function gapInfo(item) {
     const cnt = countGaps(item.sentence);
     if (cnt && item.gaps.length === cnt && item.gaps.every((g) => g.a)) {
@@ -304,6 +439,8 @@ function gapInfo(item) {
         };
     }
     if (!cnt) {
+        const ph = makePhraseGap(item);
+        if (ph) return ph;
         const g = makeGap(item);
         if (g) return { text: g.text, answers: [g.match], alts: [[]], forms: [enFormsOf(item)], blanks: 1, auto: false };
     }
@@ -390,7 +527,7 @@ function judgeGap(input, info) {
     if (parts.length < info.blanks) return null;
     let worst = 'exact';
     for (let i = 0; i < info.blanks; i++) {
-        const targets = [...altList(info.answers[i]), ...((info.alts && info.alts[i]) || [])].map(normAns);
+        const targets = [...altList(info.answers[i]).flatMap(parenVariants), ...((info.alts && info.alts[i]) || [])].map(normAns);
         let r = matchTargets(parts[i] || '', targets);
         if (!r && info.forms && info.forms[i] && info.forms[i].length) {
             // andere passende Beugungsform des Stichworts: richtig, aber mit Hinweis
