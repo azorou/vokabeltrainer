@@ -130,6 +130,9 @@
         details.sec > summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; padding: 10px 12px; font-weight: bold; color: var(--ink); }
         details.sec details.sec { margin: 8px 10px; }
         .sec-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .sec-actions[hidden] { display: none; }
+        .sec-more { flex-basis: 100%; }
+        .step-label { font-weight: 600; margin: 14px 0 6px; }
         .sec-body { padding: 0 8px 8px; }
         .item { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 8px 6px; border-top: 1px solid #edf2f7; text-align: left; }
         .item .row-check { width: 20px; height: 20px; margin-top: 3px; flex: none; }
@@ -352,7 +355,7 @@
         <div id="view-add" role="tabpanel" aria-labelledby="tab-add" hidden>
             <h2>Hinzufügen</h2>
             <fieldset>
-                <legend>Kategorie für neue Vokabeln <button type="button" class="info-btn" data-info="Leer lassen: Die Kategorien werden aus Seitenköpfen und Überschriften erkannt (Unité, Volet, Module, Unit, Across cultures, Focus, Texts ...). Wenn du etwas einträgst, wird dort begonnen. Soll alles in diese Kategorie, schalte die automatische Erkennung unten ab. Es gibt bis zu 3 Ebenen." aria-label="Information" aria-expanded="false">i</button></legend>
+                <legend>1. Kategorie für neue Vokabeln <button type="button" class="info-btn" data-info="Leer lassen: Die Kategorien werden aus Seitenköpfen und Überschriften erkannt (Unité, Volet, Module, Unit, Across cultures, Focus, Texts ...). Wenn du etwas einträgst, wird dort begonnen. Soll alles in diese Kategorie, schalte die automatische Erkennung unten ab. Es gibt bis zu 3 Ebenen." aria-label="Information" aria-expanded="false">i</button></legend>
                 <div class="path-grid">
                     <label class="field"><span>Ebene 1 (z. B. Unité 1)</span><input type="text" id="path-1" list="dl-1" autocomplete="off"></label>
                     <label class="field"><span>Ebene 2 (z. B. Volet 2)</span><input type="text" id="path-2" list="dl-2" autocomplete="off"></label>
@@ -362,17 +365,20 @@
             </fieldset>
 
             <label class="upload-zone" for="file-input" id="upload-zone" tabindex="0">
-                <strong>Screenshots oder Fotos auswählen</strong>
+                <strong>2. Screenshots oder Fotos auswählen</strong>
                 <span class="hint">PNG, JPEG und andere Bildformate, mehrere Bilder möglich, auch per Drag &amp; Drop</span>
                 <span class="preview-container" id="preview-box"></span>
             </label>
             <input type="file" id="file-input" class="sr-only" accept="image/*" multiple>
             <button type="button" id="camera-btn" class="block nav-btn">Seiten mit der Kamera aufnehmen</button>
             <input type="file" id="cam-input" class="sr-only" accept="image/*" capture="environment">
+            <details class="manual" id="scan-options" style="margin-top:10px;">
+                <summary>Optionen für die Erkennung</summary>
             <label class="check"><input type="checkbox" id="autofix" checked> Automatische Korrektur
                 <button type="button" class="info-btn" data-info="Korrigiert Lesefehler mit Wörterbuch und Kontext (z. B. rn statt m, fehlende Akzente) und schlägt fehlende Lücken-Lösungen vor. Geänderte Einträge sind markiert." aria-label="Information" aria-expanded="false">i</button></label>
             <label class="check"><input type="checkbox" id="autosplit" checked> Doppelseiten automatisch teilen
                 <button type="button" class="info-btn" data-info="Bilder im Querformat mit zwei Buchseiten werden in der Mitte geteilt. Bei einer einzelnen Seite im Querformat abschalten." aria-label="Information" aria-expanded="false">i</button></label>
+            </details>
 
             <details class="manual" id="manual-box" style="margin-top:16px;">
                 <summary>Vokabel manuell hinzufügen</summary>

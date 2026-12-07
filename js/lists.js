@@ -469,13 +469,22 @@ function renderNode(node, prefix, openAll) {
         const acts = document.createElement('span');
         acts.className = 'sec-actions';
         if (selectMode) acts.append(iconButton('Alle wählen', `Alle Vokabeln in „${child.name}“ wählen`, () => toggleSelectNode(child)));
-        acts.append(
+        // Häufig gebraucht sichtbar, Selteneres hinter „Mehr“
+        const more = document.createElement('span');
+        more.className = 'sec-actions sec-more';
+        more.hidden = true;
+        more.append(
             iconButton('Umbenennen', `„${child.name}“ umbenennen`, () => renameSection(path)),
             iconButton('Verschieben', `„${child.name}“ verschieben`, () => openMoveDialog('section', { prefix: path })),
-            iconButton('+ Vokabel', `Vokabel in „${child.name}“ hinzufügen`, () => addToSection(path)),
             ...(path.length < 3 ? [iconButton('+ Unterbereich', `Unterbereich in „${child.name}“ anlegen`, () => openAreaDialog(path))] : []),
             iconButton('Löschen', `„${child.name}“ löschen`, () => deleteSection(path))
         );
+        const moreBtn = iconButton('Mehr', `Weitere Aktionen für „${child.name}“`, () => {
+            more.hidden = !more.hidden;
+            moreBtn.setAttribute('aria-expanded', String(!more.hidden));
+        });
+        moreBtn.setAttribute('aria-expanded', 'false');
+        acts.append(iconButton('+ Vokabel', `Vokabel in „${child.name}“ hinzufügen`, () => addToSection(path)), moreBtn, more);
         frag.append(makeSection(child.name, path.join(' › '), countItems(child), (body) => {
             body.append(renderNode(child, path, openAll));
             if (!child.items.length && !child.children.size) {
