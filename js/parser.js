@@ -4,7 +4,11 @@
    Ladereihenfolge in index.html: core, sync, dict, ocr, parser, learn, lists, app (alles teilt einen gemeinsamen globalen Namensraum). */
 
 /* ================= Tabellen-Parser (3 Spalten) ================= */
-const PHON_CHARS = /[ˈˌːəɪʊɒʌæðθʃʒŋɑɔɜɛɡʁɥɲøʔʎ\u0303]/;
+const PHON_CHARS = /[ˈˌːəɪʊɒʌæðθʃʒŋɑɔɜɛɡʁɥɲøʔʎ\u0250-\u02AF\u02C8\u02CC\u02D0\u02D1\u0303\u0329\u032F\u0361\u1D00-\u1D7F]/;
+/** Typische Spuren falsch gelesener Lautschrift: Kleinbuchstabe direkt vor Großbuchstabe (ɛ→E, ɔ→O) oder Ziffer/Sonderzeichen im Wort */
+const phonCue = (tok) => /\p{Ll}\p{Lu}/u.test(tok) || /\p{L}[0-9@$%&*+=<>~^]|[0-9@$%&*+=<>~^]\p{L}/u.test(tok);
+/** Kleingeschriebenes, mindestens 4-buchstabiges Wort, das das Wörterbuch nicht kennt (ohne Wörterbuch nie) */
+const unknownTok = (tok, lang) => /^\p{Ll}{4,}$/u.test(tok) && !SKIP_WORDS.has(tok) && !isProtected(tok) && !isKnown(tok, lang);
 const ARROW_RE = /[→↔⇒⇔⟶⟷]|<\s*[-–—=]{1,3}\s*>|<\s*>|[-–—=]{1,3}\s*>|<\s*[-–—=]{1,3}/;
 const GRAM_TAGS = /^(?:fam\.|m\.\/f\.|m\.|f\.|adj\.|adv\.|pl\.|m\.pl\.|f\.pl\.|sg\.|\+inf\.|\+)$/i;
 const SUP = { '⁰': 0, '¹': 1, '²': 2, '³': 3, '⁴': 4, '⁵': 5, '⁶': 6, '⁷': 7, '⁸': 8, '⁹': 9 };
@@ -64,9 +68,16 @@ function parseHeadword(raw, lang) {
     const hasBracket = tokens.some((t) => t.includes('['));
     const startRe = lang === 'fr' ? /^[[{|,;ˈˌ]/ : /^[[({|,;'’ˈˌ]/;
     const kept = [];
-    for (const tok of tokens) {
+    for (let ti = 0; ti < tokens.length; ti++) {
+        const tok = tokens[ti];
         const br = tok.indexOf('[');
         if (br > 0) { kept.push(tok.slice(0, br)); break; }
+        // Lautschrift ohne eckige Klammer: Spuren falsch gelesener Zeichen, oder der Rest der Zeile besteht nur noch aus unbekannten Wörtern
+        if (kept.length) {
+            const rest = tokens.slice(ti);
+            if (phonCue(tok) || (unknownTok(tok, lang) && rest.length >= 2
+                && rest.every((t) => unknownTok(t, lang) || phonCue(t) || !/\p{L}/u.test(t)))) break;
+        }
         // "(song)" oder "(pl)" sind Teil des Stichworts, wenn die Lautschrift sicher in [ ] steht
         const plainParen = hasBracket && /^\([\p{L}-]+\)?$/u.test(tok);
         if ((!plainParen && startRe.test(tok)) || /\]$/.test(tok) || PHON_CHARS.test(tok) || /\w:|:\w/.test(tok)) break;

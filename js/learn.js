@@ -214,18 +214,37 @@ function rankForms(forms, core, prev) {
     return scored.sort((a, b) => b.s - a.s || a.i - b.i);
 }
 function suggestGap(item, idx) {
-    if (item.lang !== 'fr' || !dicts.fr) return null;
+    if (item.lang !== 'fr' || !hasDict('fr')) return null;
     const core = coreWord(item.term);
     if (core.length < 3) return null;
-    const forms = frForms(core).filter((f) => dicts.fr.has(f));
+    const forms = frForms(core).filter((f) => wordKnown(f, 'fr'));
     if (!forms.length) return null;
     const ranked = rankForms(forms, core, gapPrevWord(item.sentence, idx));
     return { a: ranked[0].f, alts: forms.slice(0, 12) };
 }
+/** Lösung aus dem Kasten am Stichwort ausrichten: ein unbekanntes Wort wird durch die nächste Beugungsform des Stichworts ersetzt (eindeutig, höchstens 1 bzw. 2 Zeichen Abstand) */
+function fitAnswerToTerm(answer, item) {
+    if (item.lang !== 'fr' || !hasDict('fr')) return answer;
+    const core = coreWord(item.term);
+    if (core.length < 4) return answer;
+    const forms = frForms(core).filter((f) => wordKnown(f, 'fr'));
+    if (!forms.length) return answer;
+    return answer.replace(/\p{L}+/gu, (tok) => {
+        const low = tok.toLowerCase();
+        if (low.length < 4 || forms.includes(low) || wordKnown(low, 'fr')) return tok;
+        let best = null, bd = 99, tie = false;
+        for (const f of forms) {
+            const dist = levenshtein(strip(low), strip(f));
+            if (dist > (f.length >= 8 ? 2 : 1)) continue;
+            if (dist < bd) { bd = dist; best = f; tie = false; } else if (dist === bd && strip(f) !== strip(best)) tie = true;   // Formen nur mit anderem Akzent sind kein Gleichstand
+        }
+        return best && !tie ? matchCase(tok, best) : tok;
+    });
+}
 const AUTO_MSG = 'Lücken-Lösung automatisch vorgeschlagen, bitte prüfen';
 /** Fehlende Lücken-Lösungen mit Formen des Stichworts füllen; als "Bitte prüfen" markiert, alle passenden Formen werden akzeptiert */
 function fillGapSuggestions(lang) {
-    if (lang !== 'fr' || !dicts.fr) return 0;
+    if (lang !== 'fr' || !hasDict('fr')) return 0;
     let n = 0;
     vocabularyPool.forEach((v) => {
         if (v.lang !== 'fr' || countGaps(v.sentence) !== v.gaps.length) return;
@@ -261,7 +280,7 @@ function frAcceptForms(item, idx, answer) {
     const core = coreWord(item.term);
     if (core.length < 3) return [];
     let forms = frForms(core);
-    if (dicts.fr) forms = forms.filter((f) => dicts.fr.has(f));
+    if (hasDict('fr')) forms = forms.filter((f) => wordKnown(f, 'fr'));
     if (!forms.includes(normAns(answer))) return [];
     const prev = gapPrevWord(item.sentence, idx);
     const ranked = rankForms(forms, core, prev);

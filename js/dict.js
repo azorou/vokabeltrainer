@@ -11,6 +11,77 @@ const DICT_SOURCES = {
 };
 const dicts = { en: null, de: null, fr: null };
 const dictPromises = {};
+
+/* ---- Hunspell (nspell): echte Rechtschreibung mit Beugung und Zusammensetzungen.
+   Optional: schlägt das Laden fehl, arbeitet alles wie bisher mit den Wortlisten. Abschalten: localStorage 'vokabeltrainer.hunspell' = '0'. ---- */
+const HUN_SOURCES = {
+    en: ['dictionary-en@4.0.0', 'dictionary-en@4'],
+    de: ['dictionary-de@3.0.0', 'dictionary-de@3'],
+    fr: ['dictionary-fr@3.0.0', 'dictionary-fr@3']
+};
+const NSPELL_URLS = ['https://cdn.jsdelivr.net/npm/nspell@2.1.5/+esm', 'https://cdn.jsdelivr.net/npm/nspell@2/+esm'];
+const HUN_TIMEOUT = 90000;
+const hun = { en: null, de: null, fr: null };
+const hunPromises = {};
+let nspellPromise = null;
+const EDIT_CONF_HUN = { en: 75, de: 70, fr: 70 };   // Einzelbuchstaben-Korrektur mit Hunspell-Vorschlägen
+
+const hunDisabled = () => { try { return localStorage.getItem('vokabeltrainer.hunspell') === '0'; } catch (e) { return false; } };
+async function fetchText(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.text();
+}
+function loadNspell() {
+    if (!nspellPromise) {
+        nspellPromise = (async () => {
+            for (const url of NSPELL_URLS) {
+                try {
+                    const m = await import(url);
+                    const f = m.default || m.nspell;
+                    if (typeof f === 'function') return f;
+                } catch (err) { console.warn('nspell: Quelle fehlgeschlagen', err); }
+            }
+            return null;
+        })();
+    }
+    return nspellPromise;
+}
+async function loadHun(lang) {
+    if (hunDisabled()) return null;
+    const factory = await loadNspell();
+    if (!factory) return null;
+    for (const pkg of HUN_SOURCES[lang]) {
+        try {
+            const base = `https://cdn.jsdelivr.net/npm/${pkg}`;
+            const [aff, dic] = await Promise.all([fetchText(`${base}/index.aff`), fetchText(`${base}/index.dic`)]);
+            await new Promise((r) => setTimeout(r, 30));      // Statusanzeige zuerst zeichnen (das Einlesen blockiert kurz)
+            return factory(aff, dic);
+        } catch (err) { console.warn(`Hunspell ${lang}: Quelle fehlgeschlagen`, err); }
+    }
+    return null;
+}
+function ensureHun(lang) {
+    if (!hunPromises[lang]) {
+        hunPromises[lang] = Promise.race([loadHun(lang), new Promise((r) => setTimeout(() => r(null), HUN_TIMEOUT))])
+            .then((h) => { hun[lang] = h; return !!h; })
+            .catch(() => false);
+    }
+    return hunPromises[lang];
+}
+const hasDict = (lang) => !!(dicts[lang] || hun[lang]);
+const capFirst = (w) => (w ? w[0].toUpperCase() + w.slice(1) : w);
+/** Hunspell kennt das Wort (Deutsch: auch großgeschrieben) */
+function hunKnown(w, lang) {
+    const h = hun[lang];
+    if (!h) return false;
+    try { return !!(h.correct(w) || (lang === 'de' && h.correct(capFirst(w)))); } catch (e) { return false; }
+}
+function hunSuggest(w, lang) {
+    try { return hun[lang] ? hun[lang].suggest(w) || [] : []; } catch (e) { return []; }
+}
+/** Wort laut Wortliste oder Hunspell vorhanden (ohne Endungs-Raten) */
+const wordKnown = (w, lang) => !!(dicts[lang] && dicts[lang].has(w)) || hunKnown(w, lang);
 const CONFUSION_CONF = { en: 90, de: 85, fr: 90 };   // Verwechslungs-Korrektur nur unter dieser Erkennungssicherheit
 const EDIT_CONF = { en: 70, de: -1, fr: 65 };        // Einzelbuchstaben-Korrektur (Deutsch aus: Liste zu lückenhaft)
 const ALPHA = {
@@ -21,7 +92,7 @@ const ALPHA = {
 const SIMILAR = [['e', 'c'], ['a', 'o'], ['i', 'l'], ['u', 'v'], ['n', 'h'], ['t', 'f'], ['g', 'q'], ['b', 'h']];
 const SKIP_WORDS = new Set(['sb', 'sth', 'qn', 'qc', 'etw', 'jmdn', 'jmd', 'jmdm', 'jdn', 'usw', 'bzw', 'fam', 'lat', 'pl', 'adj', 'adv']);
 // Typische OCR-Verwechslungen: [steht im Text, richtig wäre]
-const CONFUSIONS = [['m', 'rn'], ['rn', 'm'], ['w', 'vv'], ['vv', 'w'], ['d', 'cl'], ['cl', 'd'], ['h', 'li'], ['li', 'h']];
+const CONFUSIONS = [['m', 'rn'], ['rn', 'm'], ['w', 'vv'], ['vv', 'w'], ['d', 'cl'], ['cl', 'd'], ['h', 'li'], ['li', 'h'], ['ii', 'ü']];
 
 async function fetchWordArray(url) {
     const res = await fetch(url);
@@ -60,14 +131,16 @@ async function ensureDicts(langs) {
         if (!dictPromises[l]) dictPromises[l] = loadDict(l).then((d) => { dicts[l] = d; return !!d; });
         state[l] = await dictPromises[l];
     }));
+    await Promise.all(langs.map(ensureHun));     // optional, Fehler sind unkritisch
     return state;
 }
 
 /** Bekannt = im Wörterbuch, auch mit gängiger Endung */
 function isKnown(w, lang) {
     const d = dicts[lang];
-    if (!d) return true;                       // ohne Wörterbuch nie "unbekannt" behaupten
-    if (d.has(w)) return true;
+    if (!d && !hun[lang]) return true;         // ohne Wörterbuch nie "unbekannt" behaupten
+    if (wordKnown(w, lang)) return true;
+    if (!d) return false;                      // nur Hunspell geladen: es kennt Beugungen selbst
     const suffixes = {
         en: ['s', 'es', 'd', 'ed', 'ing', 'ly', 'er', 'est', 'ness'],
         de: ['e', 'en', 'er', 'es', 'em', 'n', 's', 't', 'te', 'st', 'ten', 'et'],
@@ -122,7 +195,7 @@ const accentIdx = {};
 function accentIndex(lang) {
     if (accentIdx[lang]) return accentIdx[lang];
     const map = new Map();
-    for (const w of dicts[lang]) {
+    for (const w of dicts[lang] || []) {
         const s = strip(w);
         if (s === w) continue;
         const cur = map.get(s);
@@ -133,29 +206,57 @@ function accentIndex(lang) {
     return map;
 }
 
+/** Hunspell-Vorschlag, der sich nur durch Akzente/Umlaute unterscheidet (genau einer) */
+function hunAccent(w, lang) {
+    const out = new Set();
+    for (const c of hunSuggest(w, lang)) {
+        const l = c.toLowerCase();
+        if (l !== w && !/[\s-]/.test(l) && strip(l) === strip(w)) out.add(l);
+    }
+    return out.size === 1 ? [...out][0] : null;
+}
+/** Hunspell-Vorschlag mit einem Einzelbuchstaben-Fehler; OCR-typische Verwechslungen zählen zuerst, mehrdeutig: nichts ändern */
+function hunEdit(w, lang) {
+    if (lang === 'de' && w.length > 11) return null;       // lange deutsche Wörter sind oft Zusammensetzungen
+    const edits = edits1(w, lang);
+    const cands = [...new Set(hunSuggest(w, lang).map((c) => c.toLowerCase()))]
+        .filter((c) => c !== w && edits.has(c))
+        .map((c) => [c, edits.get(c)]);
+    if (!cands.length) return null;
+    const min = Math.min(...cands.map(([, sc]) => sc));
+    const best = cands.filter(([, sc]) => sc === min);
+    return best.length === 1 ? best[0][0] : null;
+}
+
 function suggestWord(word, lang, conf, opts = {}) {
     const d = dicts[lang];
     const w = word.toLowerCase();
-    if (!d || w.length < 3 || SKIP_WORDS.has(w) || isProtected(w) || isKnown(w, lang)) return null;
+    if (!hasDict(lang) || w.length < 3 || SKIP_WORDS.has(w) || isProtected(w) || isKnown(w, lang)) return null;
 
     // 1) rn/m usw.: Ergebnis muss ein echtes Wörterbuchwort sein, genau ein Treffer
     if (conf < CONFUSION_CONF[lang]) {
-        const vs = variants(w).filter((v) => d.has(v));
+        const vs = variants(w).filter((v) => wordKnown(v, lang));
         if (vs.length === 1) return vs[0];
         if (vs.length > 1) return null;
     }
     // 2) fehlende Akzente (Französisch) bzw. Umlaute (Deutsch)
-    if ((lang === 'fr' || lang === 'de') && w.length >= 4 && conf < (lang === 'de' ? 90 : 95)) {
-        const c = accentIndex(lang).get(w);
+    if ((lang === 'fr' || lang === 'de') && conf < (lang === 'de' ? 90 : 95)) {
+        const c = d && w.length >= 4 ? accentIndex(lang).get(w) : null;
         if (c) return c;
+        const h = hunAccent(w, lang);       // Hunspell schlägt auch kurze Wörter vor (fur → für), aber nur bei genau einem Akzent-Treffer
+        if (h) return h;
     }
     // 3) Einzelbuchstaben-Fehler, nur bei sehr unsicherer Erkennung (nicht beim Stichwort)
-    if (!opts.noEdit && w.length >= 5 && conf < EDIT_CONF[lang]) {
-        const cands = [...edits1(w, lang)].filter(([c]) => d.has(c));
-        if (!cands.length) return null;
-        const min = Math.min(...cands.map(([, s]) => s));
-        const best = cands.filter(([, s]) => s === min);
-        return best.length === 1 ? best[0][0] : null;     // mehrdeutig: nichts ändern
+    if (!opts.noEdit && w.length >= 5) {
+        if (d && conf < EDIT_CONF[lang]) {
+            const cands = [...edits1(w, lang)].filter(([c]) => d.has(c));
+            if (cands.length) {
+                const min = Math.min(...cands.map(([, s]) => s));
+                const best = cands.filter(([, s]) => s === min);
+                if (best.length === 1) return best[0][0];
+            }
+        }
+        if (hun[lang] && conf < EDIT_CONF_HUN[lang]) return hunEdit(w, lang);
     }
     return null;
 }
@@ -167,7 +268,7 @@ function matchCase(src, dst) {
 }
 
 function dictCorrect(text, lang, confMap, label, notes, skipProper, skipStem, opts = {}) {
-    if (!dicts[lang] || !text) return text;
+    if (!hasDict(lang) || !text) return text;
     return text.replace(/\p{L}+/gu, (tok, offset) => {
         const low = tok.toLowerCase();
         if (skipProper && offset > 0 && tok[0] !== low[0]) return tok;     // Eigennamen
@@ -181,12 +282,37 @@ function dictCorrect(text, lang, confMap, label, notes, skipProper, skipStem, op
 }
 
 /* ================= Kontext: Satz an Stichwort anpassen (Englisch) ================= */
+/** Kontext umgekehrt (Englisch): Ist das Stichwort unbekannt und unsicher gelesen, der Satz enthält aber genau ein bekanntes, 1 Zeichen entferntes Wort, wird das Stichwort danach korrigiert */
+function adaptTerm(e, sentConf, termConf, notes) {
+    if (!e.sentence || !hasDict('en')) return;
+    const core = coreWord(e.term);
+    if (core.length < 4 || isKnown(core, 'en') || isProtected(core) || (termConf[core] ?? 70) >= 85) return;
+    const maxD = core.length >= 9 ? 2 : 1;
+    let best = [];
+    let min = 99;
+    for (const t of new Set(letters(e.sentence))) {
+        if (t.length < 4 || (sentConf[t] ?? 70) < 50 || !isKnown(t, 'en')) continue;
+        if (t.startsWith(core) || core.startsWith(t)) continue;       // Ableitung (trace/tracery), kein Lesefehler
+        const d = levenshtein(t, core);
+        if (d < 1 || d > maxD) continue;
+        if (d < min) { min = d; best = [t]; } else if (d === min) best.push(t);
+    }
+    if (best.length !== 1) return;                                  // mehrdeutig: nichts ändern
+    const re = new RegExp(`(?<![\\p{L}])${escapeRe(core)}(?![\\p{L}])`, 'iu');
+    const m = e.term.match(re);
+    if (!m) return;
+    const fixed = matchCase(m[0], best[0]);
+    e.term = e.term.replace(re, fixed);
+    notes.push(`Stichwort: „${m[0]}“ → „${fixed}“ (aus dem Satz)`);
+}
+
 function adaptSentence(e, sentConf, notes) {
     const base = coreWord(e.term);
     if (base.length < 3 || !e.sentence) return;
     const stem = stemOf(base);
+    const forms = enForms(base, /^\s*\*?to\s/i.test(e.term)).filter((f) => f.length >= 3);   // auch unregelmäßige Formen (took, children)
     const tokens = [...e.sentence.matchAll(/\p{L}+/gu)];
-    if (tokens.some((m) => m[0].toLowerCase().startsWith(stem))) return;   // Stichwort kommt vor: nichts tun
+    if (tokens.some((m) => { const t = m[0].toLowerCase(); return t.startsWith(stem) || forms.includes(t); })) return;   // Stichwort kommt vor: nichts tun
 
     let best = null;
     for (const m of tokens) {
@@ -195,7 +321,7 @@ function adaptSentence(e, sentConf, notes) {
         if (t.length < 3 || isProtected(t)) continue;
         const conf = sentConf[t] ?? 70;
         // Nur unsichere bzw. unbekannte Satzwörter dürfen angepasst werden
-        const mayChange = dicts.en ? ((!isKnown(t, 'en') && conf < 90) || conf < 60) : conf < 65;
+        const mayChange = hasDict('en') ? ((!isKnown(t, 'en') && conf < 90) || conf < 60) : conf < 65;
         if (!mayChange) continue;
 
         let cand = null;
@@ -208,6 +334,12 @@ function adaptSentence(e, sentConf, notes) {
                 if (L > t.length) continue;
                 const dist = levenshtein(t.slice(0, L), base);
                 if (dist >= 1 && dist <= maxD && dist < d) { d = dist; cand = base + t.slice(L); }
+            }
+        }
+        if (!cand) {       // kleiner Abstand zu einer Beugungsform des Stichworts
+            for (const f of forms) {
+                const dist = levenshtein(t, f);
+                if (dist >= 1 && dist <= (f.length >= 8 ? 2 : 1) && dist < d) { d = dist; cand = f; }
             }
         }
         if (cand && (!best || d < best.d)) best = { idx: m.index, orig, cand, d };
@@ -233,7 +365,7 @@ function lowWords(text, map, thr, lang, proper, useProtected) {
         const c = map[w];
         if (c === undefined) continue;
         if (c < thr) { out.add(w); continue; }
-        if (lang && dicts[lang] && c < 85 && !(proper && m.index > 0 && tok[0] !== w[0])
+        if (lang && hasDict(lang) && c < 85 && !(proper && m.index > 0 && tok[0] !== w[0])
             && !isKnown(w, lang) && !(useProtected && isProtected(w))) out.add(w);
     }
     return [...out];
@@ -273,6 +405,7 @@ function refineEntry(e, confs, lang) {
     if (autofixOn()) {
         // Stichwort: nur Verwechslungen und Akzente, die zu einem echten Wörterbuchwort führen
         e.term = dictCorrect(e.term, lang, confs.term, 'Stichwort', notes, false, '', { noEdit: true });
+        if (lang === 'en') adaptTerm(e, confs.sent, confs.term, notes);
         letters(e.term).forEach((w) => protectedWords.add(w));       // Stichwort ist danach maßgeblich
         if (lang === 'en') adaptSentence(e, confs.sent, notes);
         const stem = lang === 'en' ? stemOf(coreWord(e.term)) : '';

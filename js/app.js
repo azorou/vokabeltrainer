@@ -5,7 +5,14 @@
 
 /* ================= Benachrichtigungen (Web Push) ================= */
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-const pushConfigured = () => /^[A-Za-z0-9_-]{80,}$/.test(BK95iNp0UlKjdo4rd3JeZDbudKwgFD3Mka5SJ1bKObFW1zPRw2D9rcu3IKpqsnsvtJ1yuwj29HEHphJRYr0gf3Y);
+/** Öffentlicher VAPID-Schlüssel als Bytes; null, wenn er kein unkomprimierter P-256-Punkt ist (65 Bytes, erstes Byte 4) */
+function vapidBytes() {
+    try {
+        const k = b64urlToBytes(String(VAPID_PUBLIC_KEY).trim());
+        return k.length === 65 && k[0] === 4 ? k : null;
+    } catch (e) { return null; }
+}
+const pushConfigured = () => !!vapidBytes();
 const userTimeZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin'; } catch (e) { return 'Europe/Berlin'; } };
 
 function b64urlToBytes(s) {
@@ -40,7 +47,14 @@ async function refreshPushUI() {
         onBtn.dataset.state = 'off';
         onBtn.textContent = 'Benachrichtigungen einschalten';
         if (!account || account.guest) { onBtn.disabled = true; setPushInfo('Erinnerungen brauchen ein Konto (nicht im Gast-Modus).'); return; }
-        if (!pushConfigured()) { onBtn.disabled = true; setPushInfo('Noch nicht eingerichtet: Der öffentliche VAPID-Schlüssel fehlt in app.js.', 'error'); return; }
+        if (!pushConfigured()) {
+            onBtn.disabled = true;
+            const looksSet = /^[A-Za-z0-9_-]{60,}$/.test(String(VAPID_PUBLIC_KEY).trim());
+            setPushInfo(looksSet
+                ? 'Der VAPID-Schlüssel in js/sync.js ist ungültig (er muss 87 Zeichen lang sein und mit B beginnen). Bitte noch einmal vollständig kopieren.'
+                : 'Noch nicht eingerichtet: Der öffentliche VAPID-Schlüssel fehlt in js/sync.js.', 'error');
+            return;
+        }
         if (!pushSupported()) {
             onBtn.disabled = true;
             setPushInfo(isIos()
@@ -104,7 +118,8 @@ async function enablePush() {
         const perm = await Notification.requestPermission();
         if (perm !== 'granted') { setPushInfo('Die Erlaubnis wurde nicht erteilt.', 'error'); return; }
         const reg = await withTimeout(navigator.serviceWorker.ready, 8000, 'Der Service Worker ist nicht aktiv. Seite neu laden und noch einmal versuchen.');
-        const key = b64urlToBytes(VAPID_PUBLIC_KEY);
+        const key = vapidBytes();
+        if (!key) throw new Error('Der VAPID-Schlüssel in js/sync.js ist ungültig.');
         let sub = await reg.pushManager.getSubscription();
         if (sub) {   // Abo, das mit einem anderen Schlüssel erstellt wurde, erneuern
             const cur = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
@@ -114,7 +129,8 @@ async function enablePush() {
         await savePushRow(sub);
     } catch (e) {
         console.warn(e);
-        setPushInfo(`Fehler: ${e.message || e}`, 'error');
+        const bad = /applicationServerKey/i.test(String(e && e.message));
+        setPushInfo(bad ? 'Der VAPID-Schlüssel in js/sync.js wird vom Browser abgelehnt (kein gültiger Schlüssel). Bitte neu kopieren.' : `Fehler: ${e.message || e}`, 'error');
     } finally {
         btn.disabled = false;
         refreshPushUI();

@@ -481,10 +481,11 @@ async function handleBatchUpload(files) {
         if (worker) await worker.terminate();
     }
 
-    if (lang === 'fr' && autofixOn() && dicts.fr) suggested = fillGapSuggestions('fr');
+    if (lang === 'fr' && autofixOn() && hasDict('fr')) suggested = fillGapSuggestions('fr');
     isScanning = false;
     refreshAll();
-    const dictNote = autofixOn() && L.dict.some((l) => !dictState[l]) ? ' Wörterbuch nicht vollständig geladen, Korrektur eingeschränkt.' : '';
+    const dictNote = (autofixOn() && L.dict.some((l) => !dictState[l]) ? ' Wörterbuch nicht vollständig geladen, Korrektur eingeschränkt.' : '')
+        + (autofixOn() && !hunDisabled() && L.dict.some((l) => !hun[l]) ? ' Erweitertes Wörterbuch (Hunspell) nicht verfügbar, es gelten die einfachen Wortlisten.' : '');
     const warnN = vocabularyPool.filter((v) => v.lang === lang && v.warn && v.warn.length).length;
     if (added) {
         const areas = [...ctx.seen].slice(0, 6).join(', ') || 'keine erkannt';
@@ -527,7 +528,11 @@ function applySolutions(solutions, lang) {
             v.gaps.forEach((g) => {
                 if ((g.a && !g.auto) || g.n == null || !map[g.n]) return;     // automatische Vorschläge dürfen überschrieben werden
                 let a = map[g.n];
-                if (lang === 'fr' && dicts.fr) a = dictCorrect(a, 'fr', {}, 'Lösung', [], false, '');
+                if (lang === 'fr' && hasDict('fr')) {
+                    const orig = a;
+                    a = fitAnswerToTerm(dictCorrect(a, 'fr', {}, 'Lösung', [], false, ''), v);
+                    if (a !== orig) v.fix = [...(v.fix || []), `Lösung: „${orig}“ → „${a}“`];
+                }
                 g.a = a;
                 g.auto = false;
                 g.alts = [];
