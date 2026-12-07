@@ -104,7 +104,7 @@ async function enablePush() {
         const perm = await Notification.requestPermission();
         if (perm !== 'granted') { setPushInfo('Die Erlaubnis wurde nicht erteilt.', 'error'); return; }
         const reg = await withTimeout(navigator.serviceWorker.ready, 8000, 'Der Service Worker ist nicht aktiv. Seite neu laden und noch einmal versuchen.');
-        const key = b64urlToBytes(VAPID_PUBLIC_KEY);
+        const key = b64urlToBytes(BK95iNp0UlKjdo4rd3JeZDbudKwgFD3Mka5SJ1bKObFW1zPRw2D9rcu3IKpqsnsvtJ1yuwj29HEHphJRYr0gf3Y);
         let sub = await reg.pushManager.getSubscription();
         if (sub) {   // Abo, das mit einem anderen Schlüssel erstellt wurde, erneuern
             const cur = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
