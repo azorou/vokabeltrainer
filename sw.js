@@ -1,14 +1,18 @@
 'use strict';
-const VERSION = 'v1';                       // bei größeren Änderungen hochzählen
+const VERSION = 'v2';                       // bei größeren Änderungen hochzählen
 const CORE_CACHE = `vokabeltrainer-core-${VERSION}`;
 const RUNTIME_CACHE = `vokabeltrainer-runtime-${VERSION}`;
-const CORE_ASSETS = ['./', 'index.html', 'app.js', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CORE_ASSETS = [
+    './', 'index.html', 'manifest.json',
+    'js/core.js', 'js/sync.js', 'js/dict.js', 'js/ocr.js', 'js/parser.js', 'js/learn.js', 'js/lists.js', 'js/app.js',
+    'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'
+];
 const CDN_HOSTS = ['cdn.jsdelivr.net'];     // Tesseract, Supabase-Script, Wortlisten
 
 self.addEventListener('install', (event) => {
     event.waitUntil((async () => {
         const cache = await caches.open(CORE_CACHE);
-        // einzeln, damit ein fehlendes Icon nicht die ganze Installation verhindert
+        // einzeln, damit eine fehlende Datei nicht die ganze Installation verhindert
         await Promise.all(CORE_ASSETS.map((url) => cache.add(url).catch(() => {})));
         await self.skipWaiting();
     })());
@@ -58,12 +62,12 @@ self.addEventListener('fetch', (event) => {
     // alles andere (z. B. supabase.co) läuft ungecacht direkt ins Netz
 });
 
-/* ---------- Push-Vorbereitung ---------- */
+/* ---------- Push ---------- */
 self.addEventListener('push', (event) => {
     let data = {};
     try { data = event.data ? event.data.json() : {}; } catch (e) { data = { body: event.data ? event.data.text() : '' }; }
     event.waitUntil(self.registration.showNotification(data.title || 'Vokabeltrainer', {
-        body: data.body || 'Zeit zum Üben! 📚',
+        body: data.body || 'Zeit zum Üben!',
         icon: 'icons/icon-192.png',
         badge: 'icons/icon-192.png',
         tag: data.tag || 'daily-practice',

@@ -1,0 +1,438 @@
+'use strict';
+
+/* js/parser.js: Tabellen-Parser: Spalten, Stichwort, Sätze, Lücken, Überschriften, Lösungskästen, Laufschrift.
+   Ladereihenfolge in index.html: core, sync, dict, ocr, parser, learn, lists, app (alles teilt einen gemeinsamen globalen Namensraum). */
+
+/* ================= Tabellen-Parser (3 Spalten) ================= */
+const PHON_CHARS = /[ˈˌːəɪʊɒʌæðθʃʒŋɑɔɜɛɡʁɥɲøʔʎ\u0303]/;
+const ARROW_RE = /[→↔⇒⇔⟶⟷]|<\s*[-–—=]{1,3}\s*>|<\s*>|[-–—=]{1,3}\s*>|<\s*[-–—=]{1,3}/;
+const GRAM_TAGS = /^(?:fam\.|m\.\/f\.|m\.|f\.|adj\.|adv\.|pl\.|m\.pl\.|f\.pl\.|sg\.|\+inf\.|\+)$/i;
+const SUP = { '⁰': 0, '¹': 1, '²': 2, '³': 3, '⁴': 4, '⁵': 5, '⁶': 6, '⁷': 7, '⁸': 8, '⁹': 9 };
+const supToNum = (s) => Number([...s].map((ch) => (ch in SUP ? SUP[ch] : ch)).join(''));
+
+function groupLines(ws, medH) {
+    const sorted = [...ws].sort((a, b) => a.yc - b.yc);
+    const lines = [];
+    for (const w of sorted) {
+        const last = lines[lines.length - 1];
+        if (last && Math.abs(last.yc - w.yc) < medH * 0.6) {
+            last.words.push(w);
+            last.yc = last.words.reduce((s, x) => s + x.yc, 0) / last.words.length;
+        } else {
+            lines.push({ yc: w.yc, words: [w] });
+        }
+    }
+    lines.forEach((l) => {
+        l.words.sort((a, b) => a.x0 - b.x0);
+        l.text = l.words.map((w) => w.t).join(' ');
+    });
+    return lines;
+}
+
+/** Spaltenanfänge: die 3 häufigsten Zeilenanfangs-Positionen (Histogramm-Spitzen) */
+function findColumnStarts(words, pageW, medH) {
+    const starts = [];
+    groupLines(words, medH).forEach((line) => {
+        starts.push(line.words[0].x0);
+        for (let i = 1; i < line.words.length; i++) {
+            if (line.words[i].x0 - line.words[i - 1].x1 > pageW * 0.02) starts.push(line.words[i].x0);
+        }
+    });
+    const bins = new Array(101).fill(0);
+    starts.forEach((x) => { bins[Math.min(100, Math.max(0, Math.round((x / pageW) * 100)))]++; });
+    const work = bins.map((_, i) => (bins[i - 1] || 0) + bins[i] + (bins[i + 1] || 0));
+    const peaks = [];
+    for (let k = 0; k < 3; k++) {
+        let bi = 0;
+        for (let i = 1; i < work.length; i++) if (work[i] > work[bi]) bi = i;
+        if (work[bi] < 3) break;
+        peaks.push(bi);
+        for (let i = Math.max(0, bi - 9); i <= Math.min(100, bi + 9); i++) work[i] = 0;
+    }
+    if (peaks.length < 3) return null;
+    peaks.sort((a, b) => a - b);
+    return peaks.map((p) => {
+        const near = starts.filter((x) => Math.abs((x / pageW) * 100 - p) <= 3);
+        return near.length ? median(near) : (p / 100) * pageW;
+    });
+}
+
+/** Stichwort ohne Lautschrift, Grammatikkürzel und Marker */
+function parseHeadword(raw, lang) {
+    const tokens = raw.replace(/^[\s\d*.]+/, '').split(/\s+/).filter(Boolean);
+    while (tokens.length && /^\(.{0,3}\)$/.test(tokens[0])) tokens.shift();     // Marker wie "(é)"
+    const hasBracket = tokens.some((t) => t.includes('['));
+    const startRe = lang === 'fr' ? /^[[{|,;ˈˌ]/ : /^[[({|,;'’ˈˌ]/;
+    const kept = [];
+    for (const tok of tokens) {
+        const br = tok.indexOf('[');
+        if (br > 0) { kept.push(tok.slice(0, br)); break; }
+        // "(song)" oder "(pl)" sind Teil des Stichworts, wenn die Lautschrift sicher in [ ] steht
+        const plainParen = hasBracket && /^\([\p{L}-]+\)?$/u.test(tok);
+        if ((!plainParen && startRe.test(tok)) || /\]$/.test(tok) || PHON_CHARS.test(tok) || /\w:|:\w/.test(tok)) break;
+        // verirrtes "I" oder "!" (rotes Ausrufezeichen) direkt nach einem Schrägstrich
+        const prev = kept[kept.length - 1];
+        if (prev && /\/$/.test(prev) && /^[I|!l1]$/.test(tok)) continue;
+        kept.push(tok.replace(/,$/, ''));
+        if (/,$/.test(tok)) break;
+    }
+    return kept.filter((t) => !GRAM_TAGS.test(t)).join(' ')
+        .replace(/\((?:no\s+)?pl\.?\)/gi, ' ')
+        .replace(/[^\p{L}\s/.'’()-]/gu, '')
+        .replace(/\s*\/\s*/g, ' / ')
+        .replace(/\s+/g, ' ')
+        .replace(/[.\s]+$/, '')
+        .trim();
+}
+
+/** Deutsch: Bindestrich am Zeilenende = Silbentrennung (Folgezeile klein); vor Großbuchstaben bleibt er (Hochhaus-Siedlung) */
+function joinHyphenated(lines) {
+    let out = '';
+    for (const l of lines) {
+        if (out.endsWith('-') && /^\p{Ll}/u.test(l)) out = out.slice(0, -1) + l;
+        else if (out.endsWith('-')) out += l;
+        else out += (out ? ' ' : '') + l;
+    }
+    return out.replace(/\s+/g, ' ').trim();
+}
+/** Englisch/Französisch: "porte-" + "monnaie" bleibt "porte-monnaie", ein losgelöstes "-" ist eine Lücke */
+function joinFrench(lines) {
+    let out = '';
+    for (const l of lines) out = /\p{L}-$/u.test(out) ? out + l : out + (out ? ' ' : '') + l;
+    return out.replace(/\s+/g, ' ').trim();
+}
+
+/** Satzzeichen sauber setzen (OCR trennt sie oft durch Leerzeichen ab) */
+function fixPunct(s) {
+    return s
+        .replace(/\s+([.,;:!?%)\]”’])/g, '$1')
+        .replace(/([(\[“‘„])\s+/g, '$1')
+        .replace(/([,;!?])(?=\p{L})/gu, '$1 ')
+        .replace(/(\p{Ll})\.(?=\p{Lu}\p{Ll})/gu, '$1. ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+}
+
+/** Beispielsatz = Zeilen bis zum ersten Zusatz (Fr./Lat., Pfeile, "x = y", "Stichwort – Erklärung" nach dem Satz) */
+function extractSentence(lines, lang, term) {
+    const stem = stemOf(coreWord(term || '')).slice(0, 6);
+    const startsWithTerm = (left) => {
+        if (stem.length < 3) return false;
+        const first = normAns(left).split(' ')[0] || '';
+        return first.startsWith(stem);
+    };
+    const isRelation = (l) => {
+        let m = l.match(/^([^=→↔←–—~]{1,40}?)\s*(?:=|→|↔|←|–|—|~|<->|->|<-)\s*\S/u);
+        if (!m) m = l.match(/^(.{1,40}?)\s-\s\S/u);
+        return !!m && startsWithTerm(m[1]);
+    };
+    const out = [];
+    for (const l of lines) {
+        if (/^(Fr|Lat)\.?\s/i.test(l) || ARROW_RE.test(l)) break;
+        if (out.length && (/\s=\s/.test(l) || isRelation(l))) break;
+        out.push(l);
+    }
+    return fixPunct(joinFrench(out));
+}
+
+/** Lücken des Buchs ("-" + hochgestellte Nummer) werden zu "_____", die Nummern werden gemerkt */
+function convertGaps(sentence) {
+    const toks = sentence.split(/\s+/).filter(Boolean);
+    const out = [];
+    const gaps = [];
+    let lastNoNum = null;
+    for (let i = 0; i < toks.length; i++) {
+        const t = toks[i];
+        if (lastNoNum && (/^[⁰¹²³⁴⁵⁶⁷⁸⁹]+$/.test(t) || /^\d{1,2}$/.test(t))) {
+            lastNoNum.n = supToNum(t);       // Nummer wurde als eigenes Wort erkannt
+            lastNoNum = null;
+            continue;
+        }
+        lastNoNum = null;
+        // Lückenzeichen: Bindestrich, Gedankenstrich oder Tilde, danach oft die hochgestellte Nummer
+        const m = t.match(/^((?:\S*?['’])?)([-–—‑−~˜∼]+)([⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2})?([.,;:!?»”)"]*)$/);
+        if (m) {
+            const [, prefix, dashes, num, trail] = m;
+            const plain = /^[-‑−~˜∼]+$/.test(dashes);
+            const prevEnds = i === 0 || /[.?!»"”:]$/.test(toks[i - 1]);
+            // Ein alleinstehender Gedankenstrich (– / —) am Satzanfang oder nach Satzende ist ein Dialogstrich, keine Lücke
+            if (num || plain || prefix || !prevEnds) {
+                const gap = { n: num ? supToNum(num) : null, a: '', auto: false, alts: [] };
+                gaps.push(gap);
+                if (!num) lastNoNum = gap;
+                out.push(`${prefix}${GAP}${trail}`);
+                continue;
+            }
+        }
+        out.push(t);
+    }
+    return { text: fixPunct(out.join(' ')), gaps };
+}
+
+/** "hier:" (auch als "hier." erkannt), Verweise wie "▶ Verbes, p. 158" und Konjugationshinweise weglassen */
+function cleanGerman(s) {
+    return s
+        .replace(/(^|[;,]\s*|\.\s+)hier\s*[:.;,]\s*/gi, '$1')
+        .replace(/\s*[▶►]\s*[^;]*$/u, '')
+        .replace(/\s*[▶►]?\s*\p{Lu}\p{L}+,\s*p\.\s*\d+\s*$/u, '')
+        .replace(/\bwird wie \p{L}+ konjugiert\b/giu, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/^[\s;,.:]+|[\s;,.:]+$/g, '')
+        .trim();
+}
+
+const ABBR = new Set(['jdn', 'jdm', 'jmdn', 'jmdm', 'jmd', 'etw', 'usw', 'bzw', 'ca', 'sth', 'sb', 'etc', 'fr', 'lat', 'pl', 'sg', 'adj', 'adv',
+    'vs', 'nr', 'dr', 'mr', 'mrs', 'ms', 'st', 'bspw', 'ggf', 'evtl', 'inkl', 'vgl', 'sog', 'od', 'gen', 'dat', 'akk', 'konj', 'inf', 'tel', 'str']);
+/** Punkt und Komma besser unterscheiden: Ein Punkt mitten im Satz vor einem Kleinbuchstaben ist ein Komma, ein Komma am Satzende ein Punkt */
+function fixPeriodsCommas(s, kind) {
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (c !== '.' && c !== ',') { out += c; continue; }
+        const prev = s[i - 1] || '';
+        const next = s[i + 1] || '';
+        if (c === '.') {
+            if (next === '.' || prev === '.') { out += c; continue; }                       // Auslassungspunkte
+            if (/\d/.test(prev) && /\d/.test(next)) { out += c; continue; }                  // Dezimalzahl
+            const word = ((s.slice(0, i).match(/(\p{L}+)$/u)) || [])[1] || '';
+            const lw = word.toLowerCase();
+            if (ABBR.has(lw) || lw.length === 1) { out += c; continue; }                    // Abkürzungen, z. B., d. h.
+            if (next === ' ' && /^\p{Ll}/u.test(s.slice(i + 2))) { out += ','; continue; }  // Punkt mitten im Satz
+            out += c;
+        } else {
+            if (kind === 'sentence' && s.slice(i + 1).trim() === '') { out += '.'; continue; }   // Komma am Satzende
+            out += c;
+        }
+    }
+    return out;
+}
+
+/** Buchstabiert geschriebene Kopfzeile ("U N I T É 1") zusammenziehen */
+function collapseSpaced(text) {
+    const toks = text.split(/\s+/).filter(Boolean);
+    const singles = toks.filter((t) => t.length === 1).length;
+    if (toks.length >= 4 && singles / toks.length >= 0.6) return toks.join('');
+    return text;
+}
+
+/** Französisch: Zeilen unter dem Stichwort, die mit einer Flagge (als Zeichen erkannt) und englischem Wort oder mit =, ≠, → beginnen, gehören nicht zum Stichwort */
+function cutHeadwordLines(lines) {
+    if (!lines.length) return lines;
+    const out = [lines[0]];
+    for (let i = 1; i < lines.length; i++) {
+        const l = lines[i];
+        if (/^[≠=→<>~≈↔]/.test(l)) break;
+        const t = l.split(/\s+/);
+        if (t.length >= 2 && t[0].length <= 3 && !/\p{Ll}/u.test(t[0])) break;
+        out.push(l);
+    }
+    return out;
+}
+
+/* ---- Überschriften (Gliederung) ----
+   Hauptbereiche (Ebene 1): Unité, Unit, Module, Across cultures, Focus
+   Unterbereiche (Ebene 2): Volet, Mots en contexte, Texts, Introduction, Section */
+const HEAD_PATTERNS = [
+    { re: /unit[ée]\s*(\d{1,2})\b/i, level: 0, name: (m) => `Unité ${m[1]}` },
+    { re: /\bunit\s*(\d{1,2})\b/i, level: 0, name: (m) => `Unit ${m[1]}` },
+    { re: /\bmodule\s*([a-z0-9])\b/i, level: 0, name: (m) => `Module ${m[1].toUpperCase()}` },
+    { re: /\bacross\s+cult\w{2,6}\s*(\d{1,2})\b/i, level: 0, name: (m) => `Across cultures ${m[1]}` },
+    { re: /\bf[o0]cus\s*(\d{1,2})\b/i, level: 0, name: (m) => `Focus ${m[1]}` },
+    { re: /\bvolet\s*(\d{1,2})\b/i, level: 1, name: (m) => `Volet ${m[1]}` },
+    { re: /\bmots en contexte\b/i, level: 1, name: () => 'Mots en contexte' },
+    { re: /\btexts?\s*([a-z0-9])\b/i, level: 1, name: (m) => `Texts ${m[1].toUpperCase()}` },
+    { re: /\bintroduction\b/i, level: 1, name: () => 'Introduction' },
+    { re: /\bsection\s*([a-z0-9])\b/i, level: 1, name: (m) => `Section ${m[1].toUpperCase()}` }
+];
+function parseHeading(text) {
+    const t = String(text).replace(/[|¦│]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 90) return [];
+    const found = [];
+    HEAD_PATTERNS.forEach((p) => {
+        const m = t.match(p.re);
+        if (m) found.push({ idx: m.index, level: p.level, name: p.name(m) });
+    });
+    return found.sort((a, b) => a.idx - b.idx);
+}
+function applyHeadings(ctx, items) {
+    items.forEach((h) => {
+        ctx.l[h.level] = h.name;
+        for (let k = h.level + 1; k < 3; k++) ctx.l[k] = '';
+    });
+}
+
+/* ---- Lösungskästen ("1 s'allume 2 rejoins ...") ---- */
+function isSolutionLine(l, medH) {
+    const nums = [];
+    l.words.forEach((w) => { if (/^\d{1,2}$/.test(w.t)) nums.push(Number(w.t)); });
+    if (nums.length < 2) return false;
+    const consecutive = nums.some((n, i) => nums.indexOf(n + 1) > i);
+    if (!consecutive) return false;
+    const small = median(l.words.map((w) => w.y1 - w.y0)) < medH * 0.92;
+    return nums.length >= 3 || small;
+}
+function parseSolutions(tokens) {
+    const map = {};
+    let cur = null;
+    let expected = null;
+    for (const tok of tokens) {
+        if (/^\d{1,2}$/.test(tok) && (expected === null || Number(tok) === expected)) {
+            cur = Number(tok);
+            expected = cur + 1;
+            map[cur] = [];
+        } else if (cur !== null) {
+            map[cur].push(tok);
+        }
+    }
+    const out = {};
+    Object.keys(map).forEach((k) => {
+        const t = map[k].join(' ').replace(/\s+/g, ' ').trim();
+        if (t) out[k] = t;
+    });
+    return out;
+}
+
+function parsePage(rawWords, pageW, headerText, ctx, lang, pageH) {
+    const result = { entries: [], solutions: [] };
+    const all = rawWords
+        .map((w) => ({ t: (w.text || '').trim(), c: w.confidence, x0: w.bbox.x0, x1: w.bbox.x1, y0: w.bbox.y0, y1: w.bbox.y1 }))
+        .filter((w) => w.t && !/^[!|•·▶►◀◄]+$/.test(w.t) && !(w.c < 15 && w.t.length <= 2));
+    if (all.length < 6) return result;
+    all.forEach((w) => { w.yc = (w.y0 + w.y1) / 2; });
+    const medH = median(all.map((w) => w.y1 - w.y0));
+
+    // Laufender Seitenkopf aus dem blauen Balken: nur als Startkontext (Zwischenüberschriften haben Vorrang)
+    if (ctx.auto && !ctx.manual && headerText) {
+        const hs = parseHeading(collapseSpaced(headerText.replace(/\s+/g, ' ')));
+        const l1 = hs.find((h) => h.level === 0);
+        const empty = !ctx.l.some(Boolean);
+        if (hs.length && (empty || (l1 && l1.name !== ctx.l[0]))) applyHeadings(ctx, hs);
+    }
+
+    let starts = findColumnStarts(all, pageW, medH);
+    if (!starts) return result;
+    // Rote Ausrufezeichen-Marker links von Spalte 3 entfernen (OCR liest sie oft als I, l, 1 oder |)
+    const isMarker = (w) => w.t.length === 1 && /[Il1|!]/.test(w.t) && w.x1 < starts[2]
+        && starts[2] - w.x0 < pageW * 0.06 && w.x0 > starts[1] + pageW * 0.1;
+    const words = all.filter((w) => !isMarker(w));
+    starts = findColumnStarts(words, pageW, medH) || starts;
+    const margin = pageW * 0.012;
+    const colOf = (w) => (w.x0 >= starts[2] - margin ? 2 : w.x0 >= starts[1] - margin ? 1 : 0);
+
+    const events = [];
+    const skip = new Set();
+    const pageLines = groupLines(words, medH);
+
+    // Laufschrift: Kopfzeile (Großbuchstaben, "UNITÉ 1 | VOLET 2", "MODULE A") und Fußzeile mit Seitenzahl ("168 cent-soixante-huit") gehören nicht zu den Vokabeln
+    if (pageH) {
+        const zoneTop = pageH * 0.075;
+        const zoneBottom = pageH * 0.925;
+        pageLines.forEach((l) => {
+            const text = collapseSpaced(l.text);
+            if (l.yc < zoneTop) {
+                const lt = text.replace(/[^\p{L}]/gu, '');
+                const items = parseHeading(text);
+                if ((lt.length >= 4 && lt === lt.toUpperCase()) || items.length) {
+                    l.words.forEach((w) => skip.add(w));
+                    if (items.length && ctx.auto && !ctx.manual && !ctx.l.some(Boolean)) events.push({ y: -1, type: 'head', items });
+                }
+            } else if (l.yc > zoneBottom && l.words.length <= 6 && /(^|\s)\d{1,3}(\s|$)/.test(text)) {
+                l.words.forEach((w) => skip.add(w));
+            }
+        });
+    }
+
+    // Lösungskästen erkennen und aus der Tabelle nehmen
+    const blocks = [];
+    let block = null;
+    pageLines.forEach((l) => {
+        if (l.words.some((w) => skip.has(w)) || !isSolutionLine(l, medH)) return;
+        if (block && l.yc - block.last < medH * 2.4) { block.lines.push(l); block.last = l.yc; }
+        else { block = { lines: [l], last: l.yc }; blocks.push(block); }
+    });
+    blocks.forEach((b) => {
+        b.lines.forEach((l) => l.words.forEach((w) => skip.add(w)));
+        const map = parseSolutions(b.lines.flatMap((l) => l.words.map((w) => w.t)));
+        if (Object.keys(map).length) events.push({ y: b.lines[0].yc, type: 'sol', map });
+    });
+
+    // Überschriften: Zeilen, die ganz in Spalte 1 stehen oder deutlich größer gedruckt sind (breite Titel wie "Across cultures 1 ...")
+    pageLines.forEach((l) => {
+        if (l.words.some((w) => skip.has(w)) || l.words.length > 10) return;
+        const items = parseHeading(collapseSpaced(l.text));
+        if (!items.length) return;
+        const allCol0 = l.words.every((w) => colOf(w) === 0);
+        const big = median(l.words.map((w) => w.y1 - w.y0)) >= medH * 1.15;
+        if (!(allCol0 || big)) return;
+        l.words.forEach((w) => skip.add(w));
+        events.push({ y: l.yc, type: 'head', items });
+    });
+
+    const body = words.filter((w) => !skip.has(w));
+    const cols = [[], [], []];
+    body.forEach((w) => cols[colOf(w)].push(w));
+    const [l1, l2, l3] = cols.map((c) => groupLines(c, medH));
+
+    // Zeilenanfänge: Spalte-1-Zeile, die mit Spalte 2/3 oben bündig ist und Abstand zur Vorzeile hat
+    const tol = medH * 0.7;
+    const anchors = [];
+    l1.forEach((l, i) => {
+        const aligned = [...l2, ...l3].some((o) => Math.abs(o.yc - l.yc) <= tol);
+        const gapOk = i === 0 || l.yc - l1[i - 1].yc > medH * 1.7;
+        if (aligned && gapOk && parseHeadword(l.text, lang).length >= 2) anchors.push(l);
+    });
+
+    const collect = (colLines, row) => {
+        const out = [];
+        let prev = row.a.yc;
+        for (const l of colLines) {
+            if (l.yc < row.top || l.yc >= row.end) continue;
+            if (l.yc - prev > medH * 3) break;
+            out.push(l.text.replace(/\s+/g, ' ').trim());
+            prev = l.yc;
+        }
+        return out;
+    };
+
+    anchors.forEach((a, i) => {
+        const row = { a, top: a.yc - tol, end: anchors[i + 1] ? anchors[i + 1].yc - tol : Infinity };
+        const termLines = collect(l1, row);
+        const term = parseHeadword((lang === 'fr' ? cutHeadwordLines(termLines) : termLines).join(' '), lang);
+        // Deutsche Übersetzung: alle Zeilen und alle Bedeutungen, aber ohne "hier:"
+        const deLines = collect(l2, row).map((l) => l.replace(/^hier\s*[:.;,]\s*/i, ''));
+        const de = fixPeriodsCommas(cleanGerman(fixPunct(joinHyphenated(deLines).replace(/[|!•]/g, ''))), 'de');
+        const rawSent = extractSentence(collect(l3, row), lang, term).replace(/\|/g, 'I');
+        const conv = lang === 'fr' ? convertGaps(rawSent) : { text: rawSent, gaps: [] };
+        conv.text = fixPeriodsCommas(conv.text, 'sentence');
+        const okTerm = /^\(?\p{L}/u.test(term) && term.split(' ').length <= 11;
+        const okSent = lang === 'fr' || conv.text.length > 5;   // französische Einträge dürfen ohne Satz sein
+        if (!(okTerm && de.length > 1 && okSent)) return;
+
+        const inRow = (arr) => arr.filter((w) => w.yc >= row.top && w.yc < row.end);
+        const confMap = (arr) => {
+            const m = {};
+            inRow(arr).forEach((w) => {
+                const c = w.c ?? 100;
+                (w.t.toLowerCase().match(/\p{L}+/gu) || []).forEach((k) => { m[k] = Math.min(m[k] ?? 100, c); });
+            });
+            return m;
+        };
+        const confs = { term: confMap(cols[0]), de: confMap(cols[1]), sent: confMap(cols[2]) };
+        events.push({ y: a.yc, type: 'entry', entry: refineEntry({ term, de, sentence: conv.text, gaps: conv.gaps }, confs, lang) });
+    });
+
+    // Von oben nach unten durchgehen: Überschriften ändern den Bereich für die folgenden Einträge
+    events.sort((x, y) => x.y - y.y);
+    for (const ev of events) {
+        if (ev.type === 'head') {
+            if (ctx.auto) applyHeadings(ctx, ev.items);
+        } else if (ev.type === 'sol') {
+            result.solutions.push({ key: ctx.l.filter(Boolean).join(' › '), map: ev.map });
+        } else {
+            ev.entry.path = ctx.l.filter(Boolean);
+            ctx.seen.add(ev.entry.path.join(' › ') || 'Ohne Bereich');
+            result.entries.push(ev.entry);
+        }
+    }
+    return result;
+}

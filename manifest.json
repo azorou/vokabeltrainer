@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Vokabeltrainer",
   "short_name": "Vokabeln",
-  "description": "Vokabeln aus Screenshots lernen: Englisch und Französisch",
+  "description": "Vokabeln aus Screenshots lernen: Französisch und Englisch",
   "lang": "de",
   "start_url": "./",
   "scope": "./",

@@ -1,0 +1,462 @@
+'use strict';
+
+/* js/lists.js: Listen-Ansicht: Kategorien, Auswahl, Verschieben, Bearbeiten.
+   Ladereihenfolge in index.html: core, sync, dict, ocr, parser, learn, lists, app (alles teilt einen gemeinsamen globalen Namensraum). */
+
+/* ================= Listen-Ansicht ================= */
+function updatePathSuggest() {
+    for (let i = 0; i < 3; i++) {
+        const set = new Set();
+        langPool().forEach((v) => { if (v.path[i]) set.add(v.path[i]); });
+        const dl = $(`dl-${i + 1}`);
+        dl.replaceChildren();
+        [...set].sort(naturalCompare).forEach((p) => {
+            const o = document.createElement('option');
+            o.value = p;
+            dl.append(o);
+        });
+    }
+}
+
+function buildTree(items) {
+    const root = { name: '', children: new Map(), items: [] };
+    items.forEach((v) => {
+        let node = root;
+        v.path.forEach((seg) => {
+            if (!node.children.has(seg)) node.children.set(seg, { name: seg, children: new Map(), items: [] });
+            node = node.children.get(seg);
+        });
+        node.items.push(v);
+    });
+    return root;
+}
+const countItems = (n) => n.items.length + [...n.children.values()].reduce((s, c) => s + countItems(c), 0);
+const matchesPrefix = (v, prefix) => prefix.every((p, i) => v.path[i] === p);
+
+function iconButton(text, label, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'icon-btn';
+    b.textContent = text;
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); onClick(); });
+    return b;
+}
+
+function renameSection(prefix) {
+    const old = prefix[prefix.length - 1];
+    const input = prompt(`Neuer Name für „${old}“:`, old);
+    if (input === null) return;
+    const name = input.trim();
+    if (!name || name === old) return;
+    langPool().forEach((v) => { if (matchesPrefix(v, prefix)) v.path[prefix.length - 1] = name; });
+    savePool();
+    refreshAll();
+}
+function deleteSection(prefix) {
+    const hit = langPool().filter((v) => matchesPrefix(v, prefix));
+    if (!hit.length) return;
+    if (!confirm(`„${prefix.join(' › ')}“ mit ${hit.length} Vokabeln löschen?`)) return;
+    vocabularyPool = vocabularyPool.filter((v) => !hit.includes(v));
+    rebuildProtected();
+    savePool();
+    refreshAll();
+}
+
+/** Text schreiben und unsicher gelesene Wörter hervorheben */
+function appendMarked(el, text, marks) {
+    if (!marks || !marks.length) { el.append(document.createTextNode(text)); return; }
+    const set = new Set(marks);
+    const re = /\p{L}+/gu;
+    let last = 0;
+    let m;
+    while ((m = re.exec(text))) {
+        if (!set.has(m[0].toLowerCase())) continue;
+        if (m.index > last) el.append(document.createTextNode(text.slice(last, m.index)));
+        const mk = document.createElement('mark');
+        mk.className = 'lowconf';
+        mk.title = 'Unsicher gelesen';
+        mk.textContent = m[0];
+        el.append(mk);
+        last = m.index + m[0].length;
+    }
+    if (last < text.length) el.append(document.createTextNode(text.slice(last)));
+}
+
+/* ---- Auswahlmodus ---- */
+function updateSelectBar() {
+    const bar = $('select-bar');
+    if (!bar) return;
+    bar.hidden = !selectMode;
+    $('select-count').textContent = `${selectedIds.size} ausgewählt`;
+    ['sel-move', 'sel-exam', 'sel-delete'].forEach((id) => { $(id).disabled = selectedIds.size === 0; });
+    $('select-btn').textContent = selectMode ? 'Auswahl beenden' : 'Auswählen';
+}
+function setSelectMode(on) {
+    selectMode = on;
+    if (!on) selectedIds.clear();
+    renderLists();
+}
+function collectNodeItems(node) {
+    return [...node.items, ...[...node.children.values()].flatMap(collectNodeItems)];
+}
+function toggleSelectNode(node) {
+    const items = collectNodeItems(node);
+    const all = items.every((v) => selectedIds.has(v.id));
+    items.forEach((v) => { if (all) selectedIds.delete(v.id); else selectedIds.add(v.id); });
+    renderLists();
+}
+function deleteSelected() {
+    const n = selectedIds.size;
+    if (!n || !confirm(`${n} Vokabeln löschen?`)) return;
+    vocabularyPool = vocabularyPool.filter((v) => !selectedIds.has(v.id));
+    rebuildProtected();
+    savePool();
+    selectMode = false;
+    selectedIds.clear();
+    refreshAll();
+}
+
+/* ---- Kategorien verschieben, Vokabeln in Kategorien eintragen ---- */
+function moveSection(prefix, parent) {
+    if (parent.length >= prefix.length && prefix.every((p, i) => parent[i] === p)) return 'Eine Kategorie kann nicht in sich selbst verschoben werden.';
+    const hits = langPool().filter((v) => matchesPrefix(v, prefix));
+    if (!hits.length) return 'In dieser Kategorie sind keine Vokabeln.';
+    const newPaths = hits.map((v) => [...parent, ...v.path.slice(prefix.length - 1)]);
+    if (newPaths.some((p) => p.length > 3)) return 'Zu tief verschachtelt: Es sind höchstens 3 Ebenen möglich.';
+    hits.forEach((v, i) => { v.path = newPaths[i]; });
+    return '';
+}
+function openMoveDialog(kind, info = {}) {
+    moveCtx = { kind, ...info };
+    const sel = $('mv-existing');
+    sel.replaceChildren();
+    const first = document.createElement('option');
+    first.value = '';
+    first.textContent = 'Bestehende Kategorie wählen...';
+    sel.append(first);
+    const seen = new Set();
+    langPool().forEach((v) => v.path.forEach((_, i) => {
+        const p = v.path.slice(0, i + 1);
+        const k = p.join(' › ');
+        if (seen.has(k)) return;
+        seen.add(k);
+        const o = document.createElement('option');
+        o.value = JSON.stringify(p);
+        o.textContent = k;
+        sel.append(o);
+    }));
+    [1, 2, 3].forEach((i) => setVal(`mv-${i}`, ''));
+    $('mv-msg').hidden = true;
+    if (kind === 'section') {
+        const name = info.prefix[info.prefix.length - 1];
+        $('mv-title').textContent = `Kategorie „${name}“ verschieben`;
+        $('mv-info').dataset.info = `Wähle die übergeordnete Kategorie, unter der „${name}“ künftig stehen soll. Leer lassen = oberste Ebene. Gibt es dort schon eine Kategorie mit demselben Namen, werden beide zusammengeführt.`;
+    } else {
+        $('mv-title').textContent = `${selectedIds.size} Vokabeln verschieben`;
+        $('mv-info').dataset.info = 'Wähle eine bestehende Kategorie oder tippe einen neuen Namen ein. Bis zu 3 Ebenen sind möglich (z. B. Unité 1, Volet 2, Module A).';
+    }
+    $('move-dialog').showModal();
+}
+function confirmMove() {
+    if (!moveCtx) return;
+    const path = [1, 2, 3].map((i) => $(`mv-${i}`).value.trim()).filter(Boolean);
+    const msg = (t) => { const el = $('mv-msg'); el.textContent = t; el.hidden = !t; };
+    if (moveCtx.kind === 'items') {
+        vocabularyPool.forEach((v) => { if (selectedIds.has(v.id)) v.path = [...path]; });
+    } else {
+        const err = moveSection(moveCtx.prefix, path);
+        if (err) return msg(err);
+    }
+    moveCtx = null;
+    $('move-dialog').close();
+    rebuildProtected();
+    savePool();
+    selectMode = false;
+    selectedIds.clear();
+    refreshAll();
+}
+function addToSection(prefix) {
+    showTab('add');
+    [0, 1, 2].forEach((i) => setVal(`path-${i + 1}`, prefix[i] || ''));
+    const d = $('manual-box');
+    if (d) d.open = true;
+    $('m-term').focus();
+    setStatus(`Neue Vokabeln werden in „${prefix.join(' › ')}“ eingetragen. Für Screenshots die automatische Erkennung der Bereiche abschalten, wenn alles in diese Kategorie soll.`, 'ok');
+}
+
+/* ---- Vokabeln zu einer Prüfung hinzufügen ---- */
+function openPickExam() {
+    if (!selectedIds.size) return;
+    const open = exams.filter((e) => examDays(e) >= 0);
+    if (!open.length) { setStatus('Lege zuerst im Tab „Üben“ eine Prüfung an.', 'error'); return; }
+    const sel = $('pick-exam');
+    sel.replaceChildren();
+    open.forEach((e) => {
+        const o = document.createElement('option');
+        o.value = e.id;
+        o.textContent = `${e.name} (${fmtDate(e.date)})`;
+        sel.append(o);
+    });
+    $('pick-dialog').showModal();
+}
+function confirmPick() {
+    const ex = exams.find((e) => e.id === $('pick-exam').value);
+    const n = selectedIds.size;
+    if (ex) {
+        const set = new Set(ex.ids);
+        selectedIds.forEach((id) => set.add(id));
+        ex.ids = [...set];
+        savePool();
+        setStatus(`${n} Vokabeln zur Prüfung „${ex.name}“ hinzugefügt.`, 'ok');
+    }
+    $('pick-dialog').close();
+    setSelectMode(false);
+    renderExams();
+}
+
+function itemMeta(v) {
+    const parts = [`Phase ${v.phase}`];
+    if (isNew(v)) parts.push('neu');
+    else parts.push(v.due <= Date.now() ? 'fällig' : `fällig ${relDay(v.due)}`);
+    if (v.bad) parts.push(`${v.bad} Fehler`);
+    if (v.bad >= 2 && v.streak < 3) parts.push('Problem-Vokabel');
+    return parts.join(' · ');
+}
+
+function updateWarnCount() {
+    const n = langPool().filter((v) => v.warn && v.warn.length).length;
+    const el = $('warn-count');
+    if (el) el.textContent = n ? `(${n})` : '';
+}
+
+function buildItemRow(v) {
+    const row = document.createElement('div');
+    row.className = 'item';
+    if (selectMode) {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'row-check';
+        cb.checked = selectedIds.has(v.id);
+        cb.setAttribute('aria-label', `${v.term} auswählen`);
+        cb.addEventListener('change', () => {
+            if (cb.checked) selectedIds.add(v.id); else selectedIds.delete(v.id);
+            updateSelectBar();
+        });
+        row.append(cb);
+    }
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const t = document.createElement('strong');
+    appendMarked(t, v.term, v.lowc && v.lowc.term);
+    const d = document.createElement('span');
+    d.append(document.createTextNode(' – '));
+    appendMarked(d, v.de, v.lowc && v.lowc.de);
+    main.append(t, d);
+    if (v.sentence) {
+        const s = document.createElement('div');
+        s.className = 'item-sent';
+        appendMarked(s, displaySentence(v), v.lowc && v.lowc.sentence);
+        main.append(s);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'item-meta';
+    meta.textContent = itemMeta(v);
+    main.append(meta);
+    if (v.warn && v.warn.length) {
+        const w = document.createElement('div');
+        w.className = 'warn-note';
+        w.textContent = `Bitte prüfen: ${v.warn.join(' · ')}`;
+        main.append(w);
+    }
+    if (v.fix && v.fix.length) {
+        const note = document.createElement('div');
+        note.className = 'fix-note';
+        note.textContent = `Automatisch korrigiert: ${v.fix.join(' · ')}`;
+        main.append(note);
+    }
+    const acts = document.createElement('div');
+    acts.className = 'item-actions';
+    if (v.warn && v.warn.length) {
+        acts.append(iconButton('Geprüft', `${v.term} als geprüft markieren`, () => {
+            v.warn = undefined;
+            v.lowc = undefined;
+            savePool();
+            if (onlyWarn) row.remove(); else row.replaceWith(buildItemRow(v));
+            updateWarnCount();
+        }));
+    }
+    acts.append(
+        iconButton('Bearbeiten', `${v.term} bearbeiten`, () => row.replaceWith(buildEditor(v))),
+        iconButton('Löschen', `${v.term} löschen`, () => {
+            vocabularyPool = vocabularyPool.filter((x) => x !== v);
+            rebuildProtected();
+            savePool();
+            refreshAll();
+        })
+    );
+    row.append(main, acts);
+    return row;
+}
+
+function buildEditor(v) {
+    const form = document.createElement('div');
+    form.className = 'editor';
+    if (v.lowc) {
+        const words = [...new Set([...(v.lowc.term || []), ...(v.lowc.de || []), ...(v.lowc.sentence || [])])];
+        if (words.length) {
+            const n = document.createElement('div');
+            n.className = 'warn-note';
+            n.textContent = `Unsicher gelesen: ${words.join(', ')}`;
+            form.append(n);
+        }
+    }
+    const mk = (label, value, list) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'field';
+        const sp = document.createElement('span');
+        sp.textContent = label;
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.value = value;
+        inp.autocomplete = 'off';
+        if (list) inp.setAttribute('list', list);
+        wrap.append(sp, inp);
+        form.append(wrap);
+        return inp;
+    };
+    const mkSelect = (label, entries, value) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'field';
+        const sp = document.createElement('span');
+        sp.textContent = label;
+        const sel = document.createElement('select');
+        entries.forEach(([val, text]) => {
+            const o = document.createElement('option');
+            o.value = val;
+            o.textContent = text;
+            sel.append(o);
+        });
+        sel.value = value;
+        wrap.append(sp, sel);
+        form.append(wrap);
+        return sel;
+    };
+
+    const langSel = mkSelect('Sprache', Object.entries(LANGS).map(([k, val]) => [k, val.name]), v.lang);
+    const iTerm = mk(`${LANGS[v.lang].name} (Stichwort)`, v.term);
+    const iDe = mk('Deutsch', v.de);
+    const iSent = mk('Beispielsatz (Lücke = _____)', v.sentence);
+    const iGaps = mk('Lücken-Lösung(en), mit ; trennen', v.gaps.map((g) => g.a).join('; '));
+    const p1 = mk('Kategorie, Ebene 1', v.path[0] || '', 'dl-1');
+    const p2 = mk('Kategorie, Ebene 2', v.path[1] || '', 'dl-2');
+    const p3 = mk('Kategorie, Ebene 3', v.path[2] || '', 'dl-3');
+    const phSel = mkSelect('Phase', [1, 2, 3, 4, 5, 6].map((n) => [String(n), `Phase ${n}`]), String(v.phase));
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'nav-btn';
+    save.textContent = 'Speichern';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'secondary';
+    cancel.textContent = 'Abbrechen';
+    actions.append(save, cancel);
+    form.append(actions);
+
+    cancel.addEventListener('click', () => form.replaceWith(buildItemRow(v)));
+    save.addEventListener('click', () => {
+        const term = iTerm.value.trim();
+        const de = iDe.value.trim();
+        if (!term || !de) { iTerm.focus(); return; }
+        const oldKey = `${v.lang}|${v.path.join('>')}`;
+        v.lang = langSel.value;
+        v.term = term;
+        v.de = de;
+        v.sentence = normGapMarks(iSent.value.trim());
+        const cnt = countGaps(v.sentence);
+        const ans = iGaps.value.split(';').map((s) => s.trim());
+        v.gaps = Array.from({ length: cnt }, (_, i) => ({ n: v.gaps[i] ? v.gaps[i].n : null, a: ans[i] || '', auto: false, alts: [] }));
+        v.path = [p1.value, p2.value, p3.value].map((s) => s.trim()).filter(Boolean);
+        const np = Number(phSel.value);
+        if (np !== v.phase) {
+            v.phase = np;
+            v.due = np === 1 ? 0 : dueTs(settings.intervals[np - 1]);
+        }
+        v.fix = undefined;                                   // von Hand bestätigt
+        v.warn = undefined;
+        v.lowc = undefined;
+        addConfirmed(`${term} ${de} ${v.sentence}`);
+        rebuildProtected();
+        savePool();
+        if (oldKey !== `${v.lang}|${v.path.join('>')}`) refreshAll();
+        else { form.replaceWith(buildItemRow(v)); updatePathSuggest(); updateWarnCount(); }
+    });
+    return form;
+}
+
+function renderNode(node, prefix, openAll) {
+    const frag = document.createDocumentFragment();
+
+    const makeSection = (title, key, count, fillFn, actions) => {
+        const det = document.createElement('details');
+        det.className = 'sec';
+        const sum = document.createElement('summary');
+        const label = document.createElement('span');
+        label.className = 'sec-title';
+        label.textContent = `${title} (${count})`;
+        sum.append(label);
+        if (actions) sum.append(actions);
+        const body = document.createElement('div');
+        body.className = 'sec-body';
+        det.append(sum, body);
+        let filled = false;
+        const fill = () => { if (!filled) { filled = true; fillFn(body); } };   // Inhalt erst beim Öffnen aufbauen
+        det.open = openAll || openSections.has(key);
+        if (det.open) fill();
+        det.addEventListener('toggle', () => {
+            if (det.open) { fill(); if (!openAll) openSections.add(key); }
+            else if (!openAll) openSections.delete(key);
+        });
+        return det;
+    };
+
+    if (prefix.length) node.items.forEach((v) => frag.append(buildItemRow(v)));
+
+    [...node.children.values()].forEach((child) => {      // Reihenfolge wie importiert (= wie im Buch)
+        const path = [...prefix, child.name];
+        const acts = document.createElement('span');
+        acts.className = 'sec-actions';
+        if (selectMode) acts.append(iconButton('Alle wählen', `Alle Vokabeln in „${child.name}“ wählen`, () => toggleSelectNode(child)));
+        acts.append(
+            iconButton('Umbenennen', `„${child.name}“ umbenennen`, () => renameSection(path)),
+            iconButton('Verschieben', `„${child.name}“ verschieben`, () => openMoveDialog('section', { prefix: path })),
+            iconButton('+ Vokabel', `Vokabel in „${child.name}“ hinzufügen`, () => addToSection(path)),
+            iconButton('Löschen', `„${child.name}“ löschen`, () => deleteSection(path))
+        );
+        frag.append(makeSection(child.name, path.join(' › '), countItems(child), (body) => body.append(renderNode(child, path, openAll)), acts));
+    });
+
+    if (!prefix.length && node.items.length) {
+        frag.append(makeSection('Ohne Bereich', '__none__', node.items.length, (body) => node.items.forEach((v) => body.append(buildItemRow(v))), null));
+    }
+    return frag;
+}
+
+function renderLists() {
+    const q = listQuery.trim().toLowerCase();
+    const all = langPool();
+    const items = all.filter((v) => (!q || `${v.term} ${v.de} ${v.sentence}`.toLowerCase().includes(q)) && (!onlyWarn || (v.warn && v.warn.length)));
+    const tree = $('list-tree');
+    tree.replaceChildren();
+    const empty = $('list-empty');
+    empty.hidden = items.length > 0;
+    empty.textContent = all.length ? 'Keine Treffer.' : `Noch keine ${LANGS[currentLang].adj} Vokabeln. Füge sie im Tab „Hinzufügen“ hinzu.`;
+    tree.append(renderNode(buildTree(items), [], !!q || onlyWarn));
+    updateAddLabels();
+    updateWarnCount();
+    updateSelectBar();
+}
