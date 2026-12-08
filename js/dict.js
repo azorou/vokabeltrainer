@@ -220,13 +220,16 @@ function hunEdit(w, lang) {
     if (lang === 'de' && w.length > 11) return null;       // lange deutsche Wörter sind oft Zusammensetzungen
     const edits = edits1(w, lang);
     const cands = [...new Set(hunSuggest(w, lang).map((c) => c.toLowerCase()))]
-        .filter((c) => c !== w && edits.has(c))
+        .filter((c) => c !== w && edits.has(c) && firstOk(w, c))
         .map((c) => [c, edits.get(c)]);
     if (!cands.length) return null;
     const min = Math.min(...cands.map(([, sc]) => sc));
     const best = cands.filter(([, sc]) => sc === min);
     return best.length === 1 ? best[0][0] : null;
 }
+
+/** Der erste Buchstabe wird nur bei typischen OCR-Verwechslungen (l/I ...) geändert, nie gelöscht oder eingefügt (Asexuell bleibt Asexuell) */
+const firstOk = (w, c) => c[0] === w[0] || isSimilar(c[0], w[0]);
 
 function suggestWord(word, lang, conf, opts = {}) {
     const d = dicts[lang];
@@ -240,7 +243,7 @@ function suggestWord(word, lang, conf, opts = {}) {
         if (vs.length > 1) return null;
     }
     // 2) fehlende Akzente (Französisch) bzw. Umlaute (Deutsch)
-    if ((lang === 'fr' || lang === 'de') && conf < (lang === 'de' ? 90 : 95)) {
+    if ((lang === 'fr' && conf < 95) || (lang === 'de' && (w.length >= 4 || conf < 90))) {     // Deutsch: das englische Erkennungsmodell liest Umlaute sicher, aber falsch (kurze Wörter nur bei Unsicherheit)
         const c = d && w.length >= 4 ? accentIndex(lang).get(w) : null;
         if (c) return c;
         const h = hunAccent(w, lang);       // Hunspell schlägt auch kurze Wörter vor (fur → für), aber nur bei genau einem Akzent-Treffer
@@ -249,7 +252,7 @@ function suggestWord(word, lang, conf, opts = {}) {
     // 3) Einzelbuchstaben-Fehler, nur bei sehr unsicherer Erkennung (nicht beim Stichwort)
     if (!opts.noEdit && w.length >= 5) {
         if (d && conf < EDIT_CONF[lang]) {
-            const cands = [...edits1(w, lang)].filter(([c]) => d.has(c));
+            const cands = [...edits1(w, lang)].filter(([c]) => d.has(c) && firstOk(w, c));
             if (cands.length) {
                 const min = Math.min(...cands.map(([, s]) => s));
                 const best = cands.filter(([, s]) => s === min);
@@ -388,6 +391,20 @@ function computeWarnings(e, lang) {
     return w;
 }
 
+/** Lautschrift ohne Klammern: das letzte Wort des Stichworts ist unbekannt, unsicher gelesen und kommt im Satz nicht vor */
+function trimPhonTail(term, sentence, termConf, lang) {
+    if (!hasDict(lang)) return term;
+    const toks = term.split(' ');
+    const sw = new Set(letters(sentence));
+    while (toks.length > 1) {
+        const last = toks[toks.length - 1];
+        const low = last.toLowerCase();
+        if (!/^\p{Ll}{5,}$/u.test(last) || isKnown(low, lang) || isProtected(low) || (termConf[low] ?? 100) >= 75 || sw.has(low)) break;
+        toks.pop();
+    }
+    return toks.join(' ');
+}
+
 function refineEntry(e, confs, lang) {
     const notes = [];
     const labels = { term: 'Stichwort', de: 'Deutsch', sentence: 'Satz' };
@@ -405,6 +422,8 @@ function refineEntry(e, confs, lang) {
         if (fixed !== e[key]) { notes.push(`${labels[key]}: „${e[key]}“ → „${fixed}“`); e[key] = fixed; }
     }
     if (autofixOn()) {
+        const trimmed = trimPhonTail(e.term, e.sentence, confs.term, lang);
+        if (trimmed !== e.term) { notes.push(`Stichwort: Lautschrift entfernt („${e.term.slice(trimmed.length).trim()}“)`); e.term = trimmed; }
         // Stichwort: nur Verwechslungen und Akzente, die zu einem echten Wörterbuchwort führen
         e.term = dictCorrect(e.term, lang, confs.term, 'Stichwort', notes, false, '', { noEdit: true });
         if (lang === 'en') adaptTerm(e, confs.sent, confs.term, notes);

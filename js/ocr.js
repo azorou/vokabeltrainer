@@ -413,6 +413,7 @@ async function preparePages(file, lang) {
 
 /* ================= Upload & OCR ================= */
 function readPathFields() { return [1, 2, 3].map((i) => $(`path-${i}`).value.trim()); }
+const deuPassOn = () => { const el = $('deu-pass'); return !el || el.checked; };
 function makeContext() {
     const l = readPathFields();
     return { l, manual: l.some(Boolean), auto: $('autodetect').checked, seen: new Set() };
@@ -441,6 +442,14 @@ async function handleBatchUpload(files) {
     let step = '';
     let failed = 0, added = 0, solved = 0, boxes = 0, flags = 0, suggested = 0;
     let worker;
+    let deuWorker = null;
+    const getDeuWorker = async () => {
+        if (!deuWorker) {
+            deuWorker = await Tesseract.createWorker('deu', 1, { logger: () => {} });
+            try { await deuWorker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' }); } catch (e) { /* optional */ }
+        }
+        return deuWorker;
+    };
     try {
         worker = await Tesseract.createWorker(L.ocr, 1, {
             logger: (m) => {
@@ -463,7 +472,27 @@ async function handleBatchUpload(files) {
                     if (page.header) {
                         try { headerText = (await worker.recognize(page.header)).data.text || ''; } catch (e) { /* ohne Seitenkopf weiter */ }
                     }
-                    const res = parsePage(data.words || [], page.canvas.width, headerText, ctx, lang, page.canvas.height);
+                    let words = data.words || [];
+                    if (deuPassOn()) {      // deutsche Spalte noch einmal nur mit dem deutschen Modell lesen (Umlaute, ß)
+                        try {
+                            setStatus(`${step}: deutsche Spalte...`);
+                            words = await mergeColumnPass(words, page.canvas.width, async (x0, w) => {
+                                const pad = 12;
+                                const cw = Math.round(w);
+                                const c = document.createElement('canvas');
+                                c.width = cw + pad * 2;
+                                c.height = page.canvas.height;
+                                const g = c.getContext('2d');
+                                g.fillStyle = '#ffffff';
+                                g.fillRect(0, 0, c.width, c.height);
+                                g.drawImage(page.canvas, Math.round(x0), 0, cw, page.canvas.height, pad, 0, cw, page.canvas.height);
+                                const dw = await getDeuWorker();
+                                const out = await dw.recognize(c);
+                                return (out.data.words || []).map((wd) => ({ ...wd, bbox: { x0: wd.bbox.x0 - pad, x1: wd.bbox.x1 - pad, y0: wd.bbox.y0, y1: wd.bbox.y1 } }));
+                            });
+                        } catch (err) { console.warn('Deutsch-Durchgang übersprungen:', err); }
+                    }
+                    const res = parsePage(words, page.canvas.width, headerText, ctx, lang, page.canvas.height);
                     added += addEntries(res.entries, lang);
                     solved += applySolutions(res.solutions, lang);
                 }
@@ -479,6 +508,7 @@ async function handleBatchUpload(files) {
         return;
     } finally {
         if (worker) await worker.terminate();
+        if (deuWorker) { try { await deuWorker.terminate(); } catch (e) { /* egal */ } }
     }
 
     if (lang === 'fr' && autofixOn()) suggested = fillGapSuggestions('fr');
@@ -493,6 +523,117 @@ async function handleBatchUpload(files) {
     } else {
         setStatus(`Keine neuen Vokabeln erkannt${failed ? ` (${failed} Bild(er) fehlgeschlagen)` : ''}. Prüfe, ob die richtige Sprache oben gewählt ist, und nutze gut lesbare Seiten mit 3 Spalten.`, 'error');
     }
+}
+
+/* ================= Import ohne Foto: Text, Tabelle (CSV/Excel/Quizlet) und PDF mit Textebene ================= */
+/** Text in Vokabeln umwandeln. Pro Zeile: Stichwort, Deutsch, optional Satz, optional Bereich.
+    Trenner: Tab (Quizlet, Excel), Semikolon (CSV) oder " - " bzw. " = ". Zeilen mit # setzen den Bereich ("# Unité 1 > Volet 2"). */
+function parseTextVocab(text, lang, basePath) {
+    const lines = String(text).replace(/\r/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const body = lines.filter((l) => !l.startsWith('#'));
+    const many = (re) => body.length && body.filter((l) => re.test(l)).length >= body.length * 0.6;
+    const SEP = body.some((l) => l.includes('\t')) ? '\t' : many(/;/) ? ';' : many(/\s[–—-]\s/) ? /\s[–—-]\s/ : many(/\s=\s/) ? /\s=\s/ : null;
+    if (!SEP) return [];
+    const clean = (c) => String(c || '').trim().replace(/^"([\s\S]*)"$/, '$1').replace(/""/g, '"').trim();
+    const pathOf = (s) => s.split(/[>›/]/).map((x) => x.trim()).filter(Boolean).slice(0, 3);
+    let path = [...(basePath || [])];
+    const out = [];
+    lines.forEach((line) => {
+        if (line.startsWith('#')) { const p = pathOf(line.replace(/^#+/, '')); path = p.length ? p : [...(basePath || [])]; return; }
+        let parts = line.split(SEP).map(clean);
+        if (parts.length > 4) parts = [parts[0], parts[1], parts.slice(2, -1).join(' - '), parts[parts.length - 1]];
+        const term = (parts[0] || '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+        const de = parts[1] || '';
+        if (!term || !de) return;
+        const sentence = parts[2] || '';
+        const own = parts[3] ? pathOf(parts[3]) : null;
+        const conv = lang === 'fr' ? convertGaps(sentence) : { text: sentence, gaps: [] };
+        out.push({ term, de, sentence: conv.text, gaps: conv.gaps, path: own && own.length ? own : [...path] });
+    });
+    return out;
+}
+function importTextClick() {
+    const text = $('txt-input').value;
+    if (!text.trim()) { setStatus('Bitte zuerst Text einfügen oder eine Datei laden.', 'error'); return; }
+    const ctx = makeContext();
+    const entries = parseTextVocab(text, currentLang, ctx.l.filter(Boolean));
+    if (!entries.length) { setStatus('Keine Vokabeln erkannt. Pro Zeile: Stichwort, dann Tab oder Semikolon, dann Deutsch (optional: Satz).', 'error'); return; }
+    const added = addEntries(entries, currentLang);
+    const sug = currentLang === 'fr' ? fillGapSuggestions('fr') : 0;
+    $('txt-input').value = '';
+    refreshAll();
+    setStatus(`${added} Vokabeln übernommen${entries.length - added ? `, ${entries.length - added} waren schon vorhanden` : ''}${sug ? `, ${sug} Lücken-Lösungen aus dem Stichwort abgeleitet` : ''}.`, 'ok');
+}
+
+const PDFJS_URL = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
+const PDFJS_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+function loadPdfJs() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = PDFJS_URL;
+        s.onload = () => { try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER; resolve(window.pdfjsLib); } catch (e) { reject(e); } };
+        s.onerror = () => reject(new Error('PDF-Leser konnte nicht geladen werden'));
+        document.head.append(s);
+    });
+}
+/** Textstücke einer PDF-Seite als Wörter mit Rahmen, genau wie die Texterkennung sie liefert (Sicherheit 100) */
+function pdfItemsToWords(items, pageH) {
+    const words = [];
+    items.forEach((it) => {
+        const str = it.str || '';
+        if (!str.trim() || !it.transform) return;
+        const h = Math.abs(it.height || it.transform[3] || 10) || 10;
+        const x = it.transform[4];
+        const base = pageH - it.transform[5];
+        const total = Math.max(1, str.length);
+        const width = it.width || total * h * 0.5;
+        const re = /\S+/g;
+        let m;
+        while ((m = re.exec(str))) {
+            words.push({
+                text: m[0],
+                confidence: 100,
+                bbox: { x0: x + (m.index / total) * width, x1: x + ((m.index + m[0].length) / total) * width, y0: base - h * 0.8, y1: base + h * 0.2 }
+            });
+        }
+    });
+    return words;
+}
+async function handlePdfUpload(file) {
+    if (!file || isScanning) return;
+    isScanning = true;
+    const lang = currentLang;
+    let added = 0, solved = 0, noText = 0, pages = 0;
+    try {
+        setStatus('Lade PDF-Leser (einmalig)...');
+        const pdfjs = await loadPdfJs();
+        const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+        const ctx = makeContext();
+        pages = pdf.numPages;
+        for (let p = 1; p <= pages; p++) {
+            setStatus(`PDF: Seite ${p} von ${pages}...`);
+            const page = await pdf.getPage(p);
+            const vp = page.getViewport({ scale: 1 });
+            const content = await page.getTextContent();
+            const words = pdfItemsToWords(content.items, vp.height);
+            if (words.length < 12) { noText++; continue; }
+            const res = parsePage(words, vp.width, '', ctx, lang, vp.height);
+            added += addEntries(res.entries, lang);
+            solved += applySolutions(res.solutions, lang);
+            await new Promise((r) => setTimeout(r));
+        }
+    } catch (err) {
+        console.error(err);
+        isScanning = false;
+        setStatus('Fehler: Das PDF konnte nicht gelesen werden (Internet für den PDF-Leser nötig, Datei nicht geschützt?).', 'error');
+        return;
+    }
+    const sug = lang === 'fr' ? fillGapSuggestions('fr') : 0;
+    isScanning = false;
+    refreshAll();
+    const note = noText ? ` ${noText} von ${pages} Seiten haben keinen Text (Scan): die bitte als Bild importieren.` : '';
+    setStatus(`${added} neue Vokabeln aus dem PDF${solved ? `, ${solved} Lücken-Lösungen zugeordnet` : ''}${sug ? `, ${sug} Lösungen abgeleitet` : ''}.${note}`, added ? 'ok' : 'error');
 }
 
 function makeItem(e, lang) {

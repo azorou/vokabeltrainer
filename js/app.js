@@ -421,6 +421,18 @@ function init() {
     $('sel-delete').addEventListener('click', deleteSelected);
     $('move-form').addEventListener('submit', (e) => { e.preventDefault(); confirmMove(); });
     $('area-btn').addEventListener('click', () => openAreaDialog([]));
+    $('sol-btn').addEventListener('click', () => openSolutionDialog([]));
+    $('sol-form').addEventListener('submit', (e) => { e.preventDefault(); confirmSolutions(); });
+    $('sol-cancel').addEventListener('click', () => $('sol-dialog').close());
+    $('txt-import-btn').addEventListener('click', importTextClick);
+    $('txt-file-btn').addEventListener('click', () => $('txt-file').click());
+    $('txt-file').addEventListener('change', async (e) => {
+        const f = e.target.files[0];
+        if (f) { $('txt-input').value = await f.text(); setStatus(`„${f.name}“ geladen. Mit „Text übernehmen“ werden die Vokabeln angelegt.`, 'ok'); }
+        e.target.value = '';
+    });
+    $('pdf-btn').addEventListener('click', () => $('pdf-file').click());
+    $('pdf-file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; handlePdfUpload(f); });
     $('area-form').addEventListener('submit', (e) => { e.preventDefault(); confirmArea(); });
     $('area-cancel').addEventListener('click', () => $('area-dialog').close());
     $('mv-cancel').addEventListener('click', () => { moveCtx = null; $('move-dialog').close(); });

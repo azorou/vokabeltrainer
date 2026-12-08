@@ -251,6 +251,33 @@ function confirmMove() {
     selectedIds.clear();
     refreshAll();
 }
+/* ---- Lösungskasten von Hand eingeben (Französisch) ---- */
+/** "1 ai 2 es 3 portraits" oder je Zeile "1. ai" in Nummer und Lösung zerlegen */
+function parseSolutionText(text) {
+    const t = String(text).replace(/[\r\n;]+/g, ' ').replace(/(^|\s)(\d{1,2})\s*[.):]\s*/g, '$1$2 ');
+    return parseSolutions(t.split(/\s+/).filter(Boolean));
+}
+function openSolutionDialog(prefix = []) {
+    [0, 1, 2].forEach((i) => setVal(`sol-${i + 1}`, prefix[i] || ''));
+    setVal('sol-text', '');
+    $('sol-msg').hidden = true;
+    $('sol-dialog').showModal();
+    $('sol-text').focus();
+}
+function confirmSolutions() {
+    const path = [1, 2, 3].map((i) => $(`sol-${i}`).value.trim()).filter(Boolean);
+    const map = parseSolutionText($('sol-text').value);
+    const msg = (t) => { const el = $('sol-msg'); el.textContent = t; el.hidden = !t; };
+    if (!path.length) return msg('Bitte den Bereich angeben, in dem die Vokabeln stehen (z. B. Unité 1 › Mots en contexte).');
+    if (!Object.keys(map).length) return msg('Keine Lösungen erkannt. Schreibe zum Beispiel: 1 ai 2 portraits 3 sommes en couple');
+    const n = applySolutions([{ key: path.join(' › '), map }], currentLang);
+    if (!n) return msg('In diesem Bereich gibt es keine Lücke mit diesen Nummern. Stimmen Bereich und Nummern?');
+    $('sol-dialog').close();
+    savePool();
+    refreshAll();
+    setStatus(`${n} Lücken-Lösungen zugeordnet.`, 'ok');
+}
+
 /* ---- Bereiche ohne Vokabeln anlegen ---- */
 function openAreaDialog(prefix = []) {
     [0, 1, 2].forEach((i) => setVal(`area-${i + 1}`, prefix[i] || ''));
@@ -629,6 +656,7 @@ function renderNode(node, prefix, openAll) {
             moreBtn.setAttribute('aria-expanded', String(!more.hidden));
         });
         moreBtn.setAttribute('aria-expanded', 'false');
+        if (currentLang === 'fr') more.append(iconButton('Lösungskasten', `Lösungskasten für „${child.name}“ eingeben`, () => openSolutionDialog(path)));
         acts.append(iconButton('+ Vokabel', `Vokabel in „${child.name}“ hinzufügen`, () => addToSection(path)), moreBtn, more);
         frag.append(makeSection(child.name, path.join(' › '), countItems(child), (body) => {
             body.append(renderNode(child, path, openAll));
@@ -648,6 +676,7 @@ function renderNode(node, prefix, openAll) {
 }
 
 function renderLists() {
+    $('sol-btn').hidden = currentLang !== 'fr';
     const q = listQuery.trim().toLowerCase();
     const all = langPool();
     const items = all.filter((v) => (!q || `${v.term} ${v.de} ${v.sentence}`.toLowerCase().includes(q)) && (!onlyWarn || (v.warn && v.warn.length)));

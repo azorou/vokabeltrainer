@@ -343,6 +343,7 @@
             <div class="inline-tools">
                 <button type="button" id="select-btn" class="mini nav-btn">Auswählen</button>
                 <button type="button" id="area-btn" class="mini secondary">Bereich anlegen</button>
+                <button type="button" id="sol-btn" class="mini secondary" hidden>Lösungskasten eingeben</button>
                 <button type="button" id="expand-btn" class="mini secondary">Alle öffnen</button>
                 <button type="button" id="collapse-btn" class="mini secondary">Alle schließen</button>
             </div>
@@ -384,8 +385,21 @@
                 <summary>Optionen für die Erkennung</summary>
             <label class="check"><input type="checkbox" id="autofix" checked> Automatische Korrektur
                 <button type="button" class="info-btn" data-info="Korrigiert Lesefehler mit Wörterbuch und Kontext (z. B. rn statt m, fehlende Akzente) und schlägt fehlende Lücken-Lösungen vor. Geänderte Einträge sind markiert." aria-label="Information" aria-expanded="false">i</button></label>
+            <label class="check"><input type="checkbox" id="deu-pass" checked> Deutsche Spalte genauer lesen
+                <button type="button" class="info-btn" data-info="Die deutsche Spalte wird ein zweites Mal nur mit dem deutschen Modell gelesen. Das erkennt Umlaute und ß deutlich besser, dauert aber etwas länger und lädt beim ersten Mal das deutsche Modell." aria-label="Information" aria-expanded="false">i</button></label>
             <label class="check"><input type="checkbox" id="autosplit" checked> Doppelseiten automatisch teilen
                 <button type="button" class="info-btn" data-info="Bilder im Querformat mit zwei Buchseiten werden in der Mitte geteilt. Bei einer einzelnen Seite im Querformat abschalten." aria-label="Information" aria-expanded="false">i</button></label>
+            </details>
+
+            <details class="manual" id="text-box" style="margin-top:10px;">
+                <summary>Ohne Foto importieren (Text, Tabelle oder PDF)</summary>
+                <p style="margin:8px 0;">Format <button type="button" class="info-btn" data-info="Pro Zeile eine Vokabel: Stichwort, dann Tab oder Semikolon, dann Deutsch, optional dann Beispielsatz. So exportiert auch Quizlet (Tab) und Excel (CSV mit Semikolon). Eine Zeile mit # setzt den Bereich, z. B. # Unité 1 &gt; Volet 2. Lautschrift in [eckigen Klammern] wird ignoriert. Bei Französisch stehen ~ oder ___ im Satz für das Stichwort. Die Kategorie-Felder oben gelten für alle Zeilen ohne eigenen Bereich. PDF: Der Knopf liest PDFs, in denen sich der Text markieren lässt (z. B. Vokabellisten zum Download vom Verlag). Das ist viel genauer als Fotos, weil nichts erkannt werden muss. Gescannte Seiten haben keinen Text und müssen als Bild importiert werden." aria-label="Information" aria-expanded="false">i</button></p>
+                <textarea id="txt-input" rows="6" style="width:100%;" placeholder="rainbow	Regenbogen	There are said to be seven colours in a rainbow."></textarea>
+                <button type="button" id="txt-import-btn" class="block nav-btn">Text übernehmen</button>
+                <button type="button" id="txt-file-btn" class="block secondary">Textdatei oder CSV laden</button>
+                <input type="file" id="txt-file" class="sr-only" accept=".txt,.csv,.tsv,text/plain,text/csv">
+                <button type="button" id="pdf-btn" class="block secondary">PDF mit Text importieren</button>
+                <input type="file" id="pdf-file" class="sr-only" accept="application/pdf,.pdf">
             </details>
 
             <details class="manual" id="manual-box" style="margin-top:16px;">
@@ -542,6 +556,21 @@
         <p id="mv-msg" class="status" style="color:#c0392b;" role="alert" hidden></p>
         <button type="submit" class="block nav-btn">Verschieben</button>
         <button type="button" id="mv-cancel" class="block secondary">Abbrechen</button>
+    </form>
+</dialog>
+
+<!-- Lösungskasten von Hand eingeben -->
+<dialog id="sol-dialog" class="mode-dialog" aria-labelledby="sol-title">
+    <form id="sol-form">
+        <h3 id="sol-title">Lösungskasten eingeben</h3>
+        <p style="margin:0 0 8px;">Bereich der Vokabeln <button type="button" class="info-btn" data-info="Der Bereich muss genau so heißen wie in der Liste. Die Lösungen schreibst du mit Nummer, z. B. 1 ai 2 portraits 3 sommes en couple. Auch jede Lösung in einer eigenen Zeile mit 1. 2. 3. geht." aria-label="Information" aria-expanded="false">i</button></p>
+        <label class="field"><span>Ebene 1</span><input type="text" id="sol-1" list="dl-1" autocomplete="off"></label>
+        <label class="field"><span>Ebene 2 (optional)</span><input type="text" id="sol-2" list="dl-2" autocomplete="off"></label>
+        <label class="field"><span>Ebene 3 (optional)</span><input type="text" id="sol-3" list="dl-3" autocomplete="off"></label>
+        <label class="field"><span>Lösungen mit Nummer</span><textarea id="sol-text" rows="4" style="width:100%;"></textarea></label>
+        <p id="sol-msg" class="status" style="color:#c0392b;" role="alert" hidden></p>
+        <button type="submit" class="block nav-btn">Zuordnen</button>
+        <button type="button" id="sol-cancel" class="block secondary">Abbrechen</button>
     </form>
 </dialog>
 

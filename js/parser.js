@@ -9,7 +9,7 @@ const PHON_CHARS = /[ˈˌːəɪʊɒʌæðθʃʒŋɑɔɜɛɡʁɥɲøʔʎ\u0250-\u
 const phonCue = (tok) => /\p{Ll}\p{Lu}/u.test(tok) || /\p{L}[0-9@$%&*+=<>~^]|[0-9@$%&*+=<>~^]\p{L}/u.test(tok);
 /** Kleingeschriebenes, mindestens 4-buchstabiges Wort, das das Wörterbuch nicht kennt (ohne Wörterbuch nie) */
 const unknownTok = (tok, lang) => /^\p{Ll}{4,}$/u.test(tok) && !SKIP_WORDS.has(tok) && !isProtected(tok) && !isKnown(tok, lang);
-const ARROW_RE = /[→↔⇒⇔⟶⟷]|<\s*[-–—=]{1,3}\s*>|<\s*>|[-–—=]{1,3}\s*>|<\s*[-–—=]{1,3}/;
+const ARROW_RE = /[→↔⇒⇔⟶⟷]|«\s*»|»\s*«|<\s*[-–—=]{1,3}\s*>|<\s*>|[-–—=]{1,3}\s*>|<\s*[-–—=]{1,3}/;
 const GRAM_TAGS = /^(?:fam\.|m\.\/f\.|m\.|f\.|adj\.|adv\.|pl\.|m\.pl\.|f\.pl\.|sg\.|\+inf\.|\+)$/i;
 const SUP = { '⁰': 0, '¹': 1, '²': 2, '³': 3, '⁴': 4, '⁵': 5, '⁶': 6, '⁷': 7, '⁸': 8, '⁹': 9 };
 const supToNum = (s) => Number([...s].map((ch) => (ch in SUP ? SUP[ch] : ch)).join(''));
@@ -62,6 +62,13 @@ function findColumnStarts(words, pageW, medH) {
 }
 
 /** Stichwort ohne Lautschrift, Grammatikkürzel und Marker */
+/** Zeile sieht nach Lautschrift aus: Lautschrift-Zeichen oder nur unbekannte Kleinwörter */
+function phoneticLine(text, lang) {
+    const toks = text.split(/\s+/).filter(Boolean);
+    if (!toks.length) return false;
+    if (toks.some((t) => PHON_CHARS.test(t))) return true;
+    return toks.every((t) => unknownTok(t, lang) || phonCue(t) || !/\p{L}/u.test(t));
+}
 function parseHeadword(raw, lang) {
     const tokens = raw.replace(/^[\s\d*.]+/, '').split(/\s+/).filter(Boolean);
     while (tokens.length && /^\(.{0,3}\)$/.test(tokens[0])) tokens.shift();     // Marker wie "(é)"
@@ -304,6 +311,29 @@ function parseSolutions(tokens) {
     return out;
 }
 
+/** Bereich der deutschen Spalte (Spalte 2) einer Seite, für einen zweiten Erkennungsdurchgang nur mit dem deutschen Modell */
+function secondColumnRange(rawWords, pageW) {
+    const all = rawWords
+        .map((w) => ({ t: (w.text || '').trim(), c: w.confidence, x0: w.bbox.x0, x1: w.bbox.x1, y0: w.bbox.y0, y1: w.bbox.y1 }))
+        .filter((w) => w.t && !(w.c < 15 && w.t.length <= 2));
+    if (all.length < 6) return null;
+    all.forEach((w) => { w.yc = (w.y0 + w.y1) / 2; });
+    const starts = findColumnStarts(all, pageW, median(all.map((w) => w.y1 - w.y0)));
+    if (!starts) return null;
+    const margin = pageW * 0.012;
+    return { x0: Math.max(0, starts[1] - margin), x1: Math.min(pageW, starts[2] - margin) };
+}
+/** Wörter der Spalte 2 durch die eines zweiten Durchgangs ersetzen. readCol(x0, breite) liefert Wörter relativ zum Ausschnitt; bei zu wenig Treffern bleibt alles wie es war */
+async function mergeColumnPass(words, pageW, readCol) {
+    const r = secondColumnRange(words, pageW);
+    if (!r || r.x1 - r.x0 < 40) return words;
+    const fresh = (await readCol(r.x0, r.x1 - r.x0))
+        .filter((w) => w.text && w.text.trim())
+        .map((w) => ({ ...w, bbox: { x0: w.bbox.x0 + r.x0, x1: w.bbox.x1 + r.x0, y0: w.bbox.y0, y1: w.bbox.y1 } }));
+    if (fresh.length < 2) return words;
+    return [...words.filter((w) => !(w.bbox.x0 >= r.x0 - 1 && w.bbox.x0 < r.x1)), ...fresh];
+}
+
 function parsePage(rawWords, pageW, headerText, ctx, lang, pageH) {
     const result = { entries: [], solutions: [] };
     const all = rawWords
@@ -391,7 +421,9 @@ function parsePage(rawWords, pageW, headerText, ctx, lang, pageH) {
     l1.forEach((l, i) => {
         const aligned = [...l2, ...l3].some((o) => Math.abs(o.yc - l.yc) <= tol);
         const gapOk = i === 0 || l.yc - l1[i - 1].yc > medH * 1.7;
-        if (aligned && gapOk && parseHeadword(l.text, lang).length >= 2) anchors.push(l);
+        // Eine Zeile, die direkt unter der Vorzeile steht und wie Lautschrift aussieht (Klammern fehlen oft), beginnt keinen neuen Eintrag
+        const phonetic = i > 0 && l.yc - l1[i - 1].yc < medH * 2.4 && phoneticLine(l.text, lang);
+        if (aligned && gapOk && !phonetic && parseHeadword(l.text, lang).length >= 2) anchors.push(l);
     });
 
     const collect = (colLines, row) => {
