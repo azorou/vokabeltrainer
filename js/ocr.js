@@ -481,7 +481,7 @@ async function handleBatchUpload(files) {
         if (worker) await worker.terminate();
     }
 
-    if (lang === 'fr' && autofixOn() && hasDict('fr')) suggested = fillGapSuggestions('fr');
+    if (lang === 'fr' && autofixOn()) suggested = fillGapSuggestions('fr');
     isScanning = false;
     refreshAll();
     const dictNote = (autofixOn() && L.dict.some((l) => !dictState[l]) ? ' Wörterbuch nicht vollständig geladen, Korrektur eingeschränkt.' : '')

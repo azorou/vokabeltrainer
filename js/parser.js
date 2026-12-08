@@ -161,16 +161,17 @@ function convertGaps(sentence) {
         }
         lastNoNum = null;
         // Lückenzeichen: Bindestrich, Gedankenstrich oder Tilde, danach oft die hochgestellte Nummer
-        const m = t.match(/^((?:\S*?['’])?)([-–—‑−~˜∼]+)([⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2})?([.,;:!?»”)"]*)$/);
+        const m = t.match(/^((?:\S*?['’])?)([-–—‑−~˜∼]+)([⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2}|[*'’`´°^•·]{1,2})?([.,;:!?»”)"]*)$/);
         if (m) {
             const [, prefix, dashes, num, trail] = m;
             const plain = /^[-‑−~˜∼]+$/.test(dashes);
+            const numOk = !!num && /^(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2})$/.test(num);   // sonst falsch gelesene Hochzahl (*, ')
             const prevEnds = i === 0 || /[.?!»"”:]$/.test(toks[i - 1]);
             // Ein alleinstehender Gedankenstrich (– / —) am Satzanfang oder nach Satzende ist ein Dialogstrich, keine Lücke
-            if (num || plain || prefix || !prevEnds) {
-                const gap = { n: num ? supToNum(num) : null, a: '', auto: false, alts: [] };
+            if (numOk || plain || prefix || !prevEnds) {
+                const gap = { n: numOk ? supToNum(num) : null, a: '', auto: false, alts: [] };
                 gaps.push(gap);
-                if (!num) lastNoNum = gap;
+                if (!numOk) lastNoNum = gap;
                 out.push(`${prefix}${GAP}${trail}`);
                 continue;
             }

@@ -383,6 +383,7 @@ function computeWarnings(e, lang) {
         const forms = enForms(coreWord(e.term), /^\s*\*?to\s/i.test(e.term));
         if (stem.length >= 3 && !letters(e.sentence).some((t) => t.startsWith(stem) || forms.includes(t))) w.push('Das Stichwort kommt im Satz nicht vor');
     }
+    if (e.sentence && !/[.!?…»”)"]\s*$/.test(e.sentence) && /(?:^|\s)(?:le|la|les|l['’]|un|une|des|du|de|d['’]|à|au|aux|et|ou|que|qui|dans|pour|avec|sur|sans|en|ses|mes|son|sa|ma|mon|ta|ton|leur|leurs|the|a|an|of|to|in|and|or|with|for|on)\s*$/i.test(e.sentence)) w.push('Der Satz scheint abgeschnitten (letzte Zeile fehlt?)');
     if (e.gaps && e.gaps.some((g) => g.n == null)) w.push('Lücke ohne erkannte Nummer: Lösung bitte ergänzen');
     return w;
 }

@@ -19,6 +19,56 @@ function updatePathSuggest() {
     }
 }
 
+/* ---- Reihenfolge der Bereiche (Ziehen) ---- */
+const orderKey = (path) => `${currentLang}|${path.join('>')}`;
+/** Gespeicherte Reihenfolge anwenden; nicht aufgeführte Bereiche folgen in Importreihenfolge */
+function orderTree(node, path) {
+    const list = sectionOrder[orderKey(path)];
+    if (list && node.children.size > 1) {
+        const rank = (n) => { const i = list.indexOf(n); return i < 0 ? 1e6 : i; };
+        node.children = new Map([...node.children.entries()].sort((a, b) => rank(a[0]) - rank(b[0])));
+    }
+    node.children.forEach((c, name) => orderTree(c, [...path, name]));
+}
+/** Namen der Unterbereiche eines Bereichs in angezeigter Reihenfolge */
+function childNames(path) {
+    let node = buildTree(langPool(), areas.filter((a) => a.lang === currentLang).map((a) => a.path));
+    for (const seg of path) { node = node.children.get(seg); if (!node) return []; }
+    return [...node.children.keys()];
+}
+/** Listen-Schlüssel eines Bereichs (und darunter) auf einen neuen Pfad umschreiben */
+function remapOrder(from, to) {
+    const fk = orderKey(from);
+    const tk = orderKey(to);
+    if (fk === tk) return;
+    Object.keys(sectionOrder).forEach((k) => {
+        if (k === fk || k.startsWith(`${fk}>`)) { sectionOrder[tk + k.slice(fk.length)] = sectionOrder[k]; delete sectionOrder[k]; }
+    });
+}
+function dropFromOrder(path) {
+    const k = orderKey(path.slice(0, -1));
+    const name = path[path.length - 1];
+    if (!sectionOrder[k]) return;
+    sectionOrder[k] = sectionOrder[k].filter((n) => n !== name);
+    if (!sectionOrder[k].length) delete sectionOrder[k];
+}
+/** Bereich per Ziehen: vor oder nach einen anderen, oder hinein. Gibt eine Fehlermeldung zurück oder '' */
+function reorderSection(prefix, target, where) {
+    if (target.length >= prefix.length && prefix.every((p, i) => target[i] === p)) return 'Eine Kategorie kann nicht in sich selbst verschoben werden.';
+    if (where === 'into') return moveSection(prefix, target);          // landet am Ende des Zielbereichs
+    const parent = target.slice(0, -1);
+    const name = prefix[prefix.length - 1];
+    if (prefix.slice(0, -1).join('>') !== parent.join('>')) {
+        const err = moveSection(prefix, parent);
+        if (err) return err;
+    }
+    const names = childNames(parent).filter((n) => n !== name);
+    const ti = names.indexOf(target[target.length - 1]);
+    names.splice(ti < 0 ? names.length : ti + (where === 'after' ? 1 : 0), 0, name);
+    sectionOrder[orderKey(parent)] = names;
+    return '';
+}
+
 /** Baum aus Vokabeln; extraPaths (leere Bereiche) legen zusätzlich Knoten ohne Vokabeln an */
 function buildTree(items, extraPaths = []) {
     const root = { name: '', children: new Map(), items: [] };
@@ -37,6 +87,7 @@ function buildTree(items, extraPaths = []) {
             node = node.children.get(seg);
         });
     });
+    orderTree(root, []);
     return root;
 }
 const countItems = (n) => n.items.length + [...n.children.values()].reduce((s, c) => s + countItems(c), 0);
@@ -62,6 +113,9 @@ function renameSection(prefix) {
     langPool().forEach((v) => { if (matchesPrefix(v, prefix)) v.path[prefix.length - 1] = name; });
     areas.forEach((a) => { if (a.lang === currentLang && matchesPrefix(a, prefix)) a.path[prefix.length - 1] = name; });
     areas = sanitizeAreas(areas);
+    const pk = orderKey(prefix.slice(0, -1));
+    if (sectionOrder[pk]) sectionOrder[pk] = sectionOrder[pk].map((n) => (n === old ? name : n));
+    remapOrder(prefix, [...prefix.slice(0, -1), name]);
     savePool();
     refreshAll();
 }
@@ -73,6 +127,9 @@ function deleteSection(prefix) {
     if (!confirm(ask)) return;
     vocabularyPool = vocabularyPool.filter((v) => !hit.includes(v));
     areas = areas.filter((a) => !aHit.includes(a));
+    dropFromOrder(prefix);
+    const dk = orderKey(prefix);
+    Object.keys(sectionOrder).forEach((k) => { if (k === dk || k.startsWith(`${dk}>`)) delete sectionOrder[k]; });
     rebuildProtected();
     savePool();
     refreshAll();
@@ -141,6 +198,8 @@ function moveSection(prefix, parent) {
     if (newPaths.some((p) => p.length > 3)) return 'Zu tief verschachtelt: Es sind höchstens 3 Ebenen möglich.';
     hits.forEach((v, i) => { v.path = newPaths[i]; });
     areas = sanitizeAreas(areas);
+    dropFromOrder(prefix);
+    remapOrder(prefix, [...parent, prefix[prefix.length - 1]]);
     return '';
 }
 function openMoveDialog(kind, info = {}) {
@@ -436,13 +495,99 @@ function buildEditor(v) {
     return form;
 }
 
+/** Griff zum Ziehen: Maus und Touch (Zeiger-Ereignisse), Tastatur mit Pfeil hoch/runter */
+function makeDragHandle(path) {
+    const name = path[path.length - 1];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'icon-btn drag-handle';
+    b.textContent = '≡';
+    b.setAttribute('aria-label', `„${name}“ verschieben: ziehen oder Pfeiltasten hoch und runter`);
+    b.title = 'Ziehen zum Sortieren, auf einen anderen Bereich ziehen = hineinlegen';
+    b.setAttribute('data-key', path.join(' › '));
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+    b.addEventListener('pointerdown', (e) => startSectionDrag(e, path));
+    b.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        const parent = path.slice(0, -1);
+        const sib = childNames(parent);
+        const i = sib.indexOf(name);
+        const j = e.key === 'ArrowUp' ? i - 1 : i + 1;
+        if (i < 0 || j < 0 || j >= sib.length) return;
+        finishReorder(reorderSection(path, [...parent, sib[j]], e.key === 'ArrowUp' ? 'before' : 'after'), path.join(' › '));
+    });
+    return b;
+}
+function finishReorder(err, focusKey) {
+    if (err) { setStatus(err, 'error'); return; }
+    savePool();
+    refreshAll();
+    if (focusKey) {
+        const h = [...document.querySelectorAll('.drag-handle')].find((x) => x.getAttribute('data-key') === focusKey);
+        if (h) h.focus();
+    }
+}
+function startSectionDrag(e, path) {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    try { handle.setPointerCapture(e.pointerId); } catch (err) { /* ohne Capture weiter */ }
+    const ghost = document.createElement('div');
+    ghost.className = 'drag-ghost';
+    ghost.textContent = path[path.length - 1];
+    document.body.append(ghost);
+    let drop = null;
+    const clear = () => document.querySelectorAll('summary.drop-before, summary.drop-after, summary.drop-into')
+        .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'drop-into'));
+    const move = (ev) => {
+        ghost.style.left = `${ev.clientX + 14}px`;
+        ghost.style.top = `${ev.clientY + 14}px`;
+        if (ev.clientY < 70) window.scrollBy(0, -14);
+        else if (ev.clientY > window.innerHeight - 70) window.scrollBy(0, 14);
+        clear();
+        drop = null;
+        const el = document.elementFromPoint(ev.clientX, ev.clientY);
+        const sum = el && el.closest ? el.closest('summary[data-path]') : null;
+        if (!sum) return;
+        const tp = JSON.parse(sum.getAttribute('data-path'));
+        if (tp.length >= path.length && path.every((p, i) => tp[i] === p)) return;     // nicht in sich selbst
+        const r = sum.getBoundingClientRect();
+        const rel = (ev.clientY - r.top) / Math.max(1, r.height);
+        const where = rel < 0.28 ? 'before' : rel > 0.72 ? 'after' : 'into';
+        sum.classList.add(`drop-${where}`);
+        drop = { tp, where };
+    };
+    const end = (ev) => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', end);
+        document.removeEventListener('pointercancel', end);
+        clear();
+        ghost.remove();
+        if (ev.type === 'pointerup' && drop) {
+            const d = drop;
+            const err = reorderSection(path, d.tp, d.where);
+            if (!err && d.where === 'into') openSections.add(d.tp.join(' › '));
+            finishReorder(err, null);
+        }
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', end);
+    document.addEventListener('pointercancel', end);
+    move(e);
+}
+
 function renderNode(node, prefix, openAll) {
     const frag = document.createDocumentFragment();
 
-    const makeSection = (title, key, count, fillFn, actions) => {
+    const makeSection = (title, key, count, fillFn, actions, dragPath) => {
         const det = document.createElement('details');
         det.className = 'sec';
         const sum = document.createElement('summary');
+        if (dragPath) {
+            sum.setAttribute('data-path', JSON.stringify(dragPath));
+            if (!openAll && !selectMode) sum.append(makeDragHandle(dragPath));
+        }
         const label = document.createElement('span');
         label.className = 'sec-title';
         label.textContent = `${title} (${count})`;
@@ -493,7 +638,7 @@ function renderNode(node, prefix, openAll) {
                 hint.textContent = 'Noch leer. Mit „+ Vokabel“ trägst du Vokabeln ein.';
                 body.append(hint);
             }
-        }, acts));
+        }, acts, path));
     });
 
     if (!prefix.length && node.items.length) {

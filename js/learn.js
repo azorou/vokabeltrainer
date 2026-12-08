@@ -222,13 +222,13 @@ const PRON = [
     [/^(je|j')$/, ['e', 'ai', 'ais', 'is', 's', 'x']],
     [/^tu$/, ['es', 'as', 'ais', 'is', 's']],
     [/^(il|elle|on|qui|ce|c'|qu')$/, ['e', 'a', 'ait', 'it', 't', 'd']],
-    [/^nous$/, ['ons', 'ions']],
-    [/^vous$/, ['ez', 'iez']],
+    [/^nous$/, ['ons', 'ions', 'sommes']],
+    [/^vous$/, ['ez', 'iez', 'êtes', 'faites', 'dites']],
     [/^(ils|elles)$/, ['ent', 'aient', 'ont']]
 ];
 const AUX_FR = new Set(['ai', 'as', 'a', 'avons', 'avez', 'ont', 'est', 'suis', 'es', 'sommes', 'êtes', 'sont', 'avais', 'avait', 'étais', 'était', 'aurai', 'sera']);
 const INF_BEFORE = new Set(['pour', 'de', "d'", 'à', 'sans', 'dois', 'doit', 'peux', 'peut', 'veux', 'veut', 'vais', 'va', 'faut', 'aller', 'pouvoir', 'vouloir', 'devoir', 'savoir', 'sais', 'sait', 'aime', 'aimes']);
-const DET_PL = new Set(['les', 'des', 'mes', 'tes', 'ses', 'nos', 'vos', 'leurs', 'ces', 'plusieurs', 'quelques']);
+const DET_PL = new Set(['les', 'des', 'mes', 'tes', 'ses', 'nos', 'vos', 'leurs', 'ces', 'plusieurs', 'quelques', 'autres', 'deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf', 'dix', 'certains', 'certaines', 'tous', 'toutes']);
 const DET_SG = new Set(['le', 'la', "l'", 'un', 'une', 'mon', 'ma', 'ton', 'ta', 'son', 'sa', 'ce', 'cet', 'cette', 'notre', 'votre', 'leur', 'du', 'au']);
 /** Wort direkt vor der n-ten Lücke (kleingeschrieben) */
 function gapPrevWord(sentence, idx) {
@@ -258,14 +258,90 @@ function rankForms(forms, core, prev) {
     });
     return scored.sort((a, b) => b.s - a.s || a.i - b.i);
 }
+/** Feste Teile des Stichworts je Lücke; Alternativen "a/b" als Liste ("avoir qc en poche" ergibt [[[avoir]], [[en, poche]]]) */
+function termSegmentAlts(term) {
+    const t = String(term).toLowerCase().replace(/’/g, "'").replace(/\([^)]*\)?/g, ' ')
+        .replace(new RegExp(`${PLACEHOLDER}(?:\\s*/\\s*${PLACEHOLDER})*`, 'gu'), '|');
+    return t.split('|')
+        .map((seg) => seg.split('/').map((a) => a.match(/\d+|\p{L}+(?:'\p{L}+)?/gu) || []).filter((w) => w.length))
+        .filter((alts) => alts.length);
+}
+const FR_LEAD = /^(?:le|la|les|un|une)$/;
+const FR_FEM = /^(?:elle|elles|la|une|ma|ta|sa|cette)$/;
+/** Im Buch steht "~" für das Stichwort: Lösung aus Stichwort und Umgebung ableiten (ganze Wendung, passende Beugung) */
+function headwordGap(item, idx) {
+    if (item.lang !== 'fr' || !item.gaps) return null;
+    const segs = termSegmentAlts(item.term);
+    if (!segs.length || segs.length !== item.gaps.length) return null;
+    const known = (f) => !hasDict('fr') || wordKnown(f, 'fr');
+    let prev = gapPrevWord(item.sentence, idx);
+    if (prev.includes("'")) { const tail = prev.split("'").pop(); if (tail && (DET_PL.has(tail) || DET_SG.has(tail))) prev = tail; }
+    const before = item.sentence.slice(0, item.sentence.indexOf(GAP)).toLowerCase().match(/\p{L}+/gu) || [];
+    const fem = before.slice(-4).some((w) => FR_FEM.test(w));
+    const out = [];        // je Alternative: { a, alts }
+    let sure = true;
+    segs[idx].forEach((words0) => {
+        let words = idx === 0 ? [...words0] : words0;
+        const full = words.join(' ');
+        if (idx === 0) {                                                // Artikel steht meist schon im Satz
+            if (words.length > 1 && FR_LEAD.test(words[0])) words = words.slice(1);
+            else if (/^l'\p{L}/u.test(words[0])) words = [words[0].slice(2), ...words.slice(1)];
+        }
+        let first = words[0];
+        let refl = '';
+        if (/^s'\p{L}/u.test(first)) { refl = "s'"; first = first.slice(2); }
+        else if (first === 'se' && words.length > 1) { refl = 'se '; words = words.slice(1); first = words[0]; }
+        const rest = words.slice(1).join(' ');
+        const tailText = rest ? ` ${rest}` : '';
+        const verbLike = (/(er|ir|re|oir)$/.test(first) && first.length > 3) || !!FR_IRREG[first];
+        const cand = new Set([full]);
+        let a;
+        if (verbLike && idx === 0 && INF_BEFORE.has(prev)) {              // nach pour/de/à ...: Grundform
+            a = `${refl}${first}${tailText}`;
+            cand.add(a); cand.add(`${first}${tailText}`);
+        } else if (verbLike && idx === 0 && AUX_FR.has(prev)) {            // nach Hilfsverb: Partizip
+            const forms = frForms(first).filter(known);
+            const ranked = forms.length ? rankForms(forms, first, prev) : [{ f: first, s: 0 }];
+            a = `${ranked[0].f}${tailText}`;
+            ranked.filter((r) => r.s > 0).forEach((r) => cand.add(`${r.f}${tailText}`));
+            if (!(ranked[0].s > 0)) sure = false;
+        } else if (verbLike && idx === 0 && PERSON_FORMS.some(([re]) => re.test(prev))) {   // nach Pronomen: konjugiert
+            let forms = frFormsForContext(first, prev);
+            if (!forms.length) { forms = frForms(first).filter(known); sure = false; }
+            a = `${forms[0] || first}${tailText}`;
+            forms.forEach((f) => { cand.add(`${f}${tailText}`); cand.add(`${refl}${f}${tailText}`); });
+        } else if (verbLike && idx === 0) {                               // Umgebung unklar: Grundform, bitte prüfen
+            a = `${refl}${first}${tailText}`;
+            cand.add(a); cand.add(`${first}${tailText}`);
+            sure = false;
+        } else if (words.length === 1) {                                  // Einzelwort: Beugung nach Artikel/Zahl
+            const forms = frForms(first).filter(known);
+            const ranked = forms.length && !AUX_FR.has(prev) ? rankForms(forms, first, prev) : [{ f: first }];   // nach "est": Adjektiv, kein Partizip
+            a = ranked[0].f;
+            (forms.length ? forms : [first]).forEach((f) => cand.add(f));
+        } else {                                                          // Wortgruppe bleibt, wie sie ist
+            a = words.join(' ');
+            cand.add(a);
+        }
+        out.push({ a, alts: [...cand] });
+    });
+    if (!out.length) return null;
+    // Bei Alternativen (männlich/weiblich) die zum Satz passende zuerst
+    if (out.length > 1 && fem) out.sort((x, y) => Number(/e$/.test(y.a)) - Number(/e$/.test(x.a)));
+    const alts = [...new Set(out.flatMap((o) => o.alts))].filter((x) => x !== out[0].a);
+    return { a: out[0].a, alts: [out[0].a, ...alts], sure };
+}
 function suggestGap(item, idx) {
-    if (item.lang !== 'fr' || !hasDict('fr')) return null;
+    if (item.lang !== 'fr') return null;
+    const hw = headwordGap(item, idx);
+    if (hw) return hw;
+    if (!hasDict('fr')) return null;
     const core = coreWord(item.term);
     if (core.length < 3) return null;
     const forms = frForms(core).filter((f) => wordKnown(f, 'fr'));
     if (!forms.length) return null;
     const ranked = rankForms(forms, core, gapPrevWord(item.sentence, idx));
-    return { a: ranked[0].f, alts: forms.slice(0, 12) };
+    return { a: ranked[0].f, alts: forms.slice(0, 12), sure: false };
 }
 /** Lösung aus dem Kasten am Stichwort ausrichten: ein unbekanntes Wort wird durch die nächste Beugungsform des Stichworts ersetzt (eindeutig, höchstens 1 bzw. 2 Zeichen Abstand) */
 function fitAnswerToTerm(answer, item) {
@@ -289,22 +365,29 @@ function fitAnswerToTerm(answer, item) {
 const AUTO_MSG = 'Lücken-Lösung automatisch vorgeschlagen, bitte prüfen';
 /** Fehlende Lücken-Lösungen mit Formen des Stichworts füllen; als "Bitte prüfen" markiert, alle passenden Formen werden akzeptiert */
 function fillGapSuggestions(lang) {
-    if (lang !== 'fr' || !hasDict('fr')) return 0;
+    if (lang !== 'fr') return 0;
     let n = 0;
     vocabularyPool.forEach((v) => {
         if (v.lang !== 'fr' || countGaps(v.sentence) !== v.gaps.length) return;
+        let unsure = false;
         let any = false;
         v.gaps.forEach((g, i) => {
-            if (g.a) return;
+            if (g.a && !g.auto) return;                   // Buch-Lösungen bleiben; frühere Vorschläge werden neu berechnet
             const s = suggestGap(v, i);
             if (!s) return;
             g.a = s.a;
             g.alts = s.alts;
             g.auto = true;
             any = true;
+            if (!s.sure) unsure = true;
             n++;
         });
-        if (any) v.warn = [...(v.warn || []).filter((x) => x !== AUTO_MSG), AUTO_MSG];
+        if (any) {
+            let w = (v.warn || []).filter((x) => x !== AUTO_MSG);
+            if (v.gaps.every((g) => g.a)) w = w.filter((x) => !/^Lücke ohne erkannte Nummer/.test(x));   // Lösung kommt aus dem Stichwort
+            if (unsure) w.push(AUTO_MSG);
+            v.warn = w.length ? w : undefined;
+        }
     });
     if (n) savePool();
     return n;
@@ -315,8 +398,8 @@ const PERSON_FORMS = [
     [/^(je|j')$/, /(e|ai|ais|is|s|x)$/, /(ons|ez|ions|iez|ées|és)$/],
     [/^tu$/, /(es|as|ais|is|s|x)$/, /(ons|ez|ions|iez)$/],
     [/^(il|elle|on|qui|ce|c'|qu')$/, /(e|a|ait|it|t|d)$/, /(ons|ez|ions|iez|ent|aient|ont|ant)$/],
-    [/^nous$/, /(ons|ions)$/, null],
-    [/^vous$/, /(ez|iez)$/, null],
+    [/^nous$/, /(ons|ions|sommes)$/, null],
+    [/^vous$/, /(ez|iez|êtes|faites|dites)$/, null],
     [/^(ils|elles)$/, /(ent|aient|ont)$/, null]
 ];
 /** Weitere zur Umgebung passende Formen des Stichworts (nur wenn die Buchlösung selbst eine Form des Stichworts ist) */

@@ -33,13 +33,14 @@ function setSync(state) {
 }
 
 const dataKey = () => `vokabeltrainer.data.v2.${account.guest ? 'guest' : account.id}`;
-const payload = () => ({ v: 5, pool: vocabularyPool, confirmed: [...confirmedWords], settings, stats, exams, areas });
+const payload = () => ({ v: 5, pool: vocabularyPool, confirmed: [...confirmedWords], settings, stats, exams, areas, order: sectionOrder });
 
 function applyPayloadExtras(data) {
     settings = sanitizeSettings(data && data.settings);
     stats = sanitizeStats(data && data.stats);
     exams = sanitizeExams(data && data.exams);
     areas = sanitizeAreas(data && data.areas);
+    sectionOrder = sanitizeOrder(data && data.order);
 }
 
 function writeCache() {
@@ -172,6 +173,7 @@ async function resolveConflict() {
                     stats = mergeStats(stats, sanitizeStats(d.stats));
                     sanitizeExams(d.exams).forEach((x) => { if (!exams.some((e) => e.id === x.id)) exams.push(x); });
                     areas = sanitizeAreas([...areas, ...(Array.isArray(d.areas) ? d.areas : [])]);
+                    Object.entries(sanitizeOrder(d.order)).forEach(([k, v]) => { if (!sectionOrder[k]) sectionOrder[k] = v; });
                 }
                 syncMeta.base = row.updated_at;
                 syncMeta.dirty = true;
@@ -261,6 +263,7 @@ async function logout() {
     confirmedWords.clear();
     exams = [];
     areas = [];
+    sectionOrder = {};
     syncMeta = { base: null, dirty: false };
     $('conflict-box').hidden = true;
     showScreen('login');
@@ -340,6 +343,7 @@ async function importBackup(file) {
         if (data.stats) stats = mergeStats(stats, sanitizeStats(data.stats));
         sanitizeExams(data.exams).forEach((x) => { if (!exams.some((e) => e.id === x.id)) exams.push(x); });
         areas = sanitizeAreas([...areas, ...(Array.isArray(data.areas) ? data.areas : [])]);
+        Object.entries(sanitizeOrder(data.order)).forEach(([k, v]) => { if (!sectionOrder[k]) sectionOrder[k] = v; });
         rebuildProtected();
         savePool();
         syncSettingsUI();

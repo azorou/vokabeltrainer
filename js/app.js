@@ -352,7 +352,7 @@ function setupInfo() {
 async function fillGapsClick() {
     setStatus('Lade das französische Wörterbuch...');
     const st = await ensureDicts(['fr']);
-    if (!st.fr) { setStatus('Das französische Wörterbuch konnte nicht geladen werden.', 'error'); return; }
+    if (!st.fr) setStatus('Das französische Wörterbuch konnte nicht geladen werden, die Lösungen kommen nur aus dem Stichwort.', 'error');
     const n = fillGapSuggestions('fr');
     refreshAll();
     setStatus(n ? `${n} Lücken-Lösungen vorgeschlagen (als „Bitte prüfen“ markiert, alle passenden Formen gelten als richtig).` : 'Es gibt keine fehlenden Lücken-Lösungen, die sich vorschlagen lassen.', n ? 'ok' : 'busy');
@@ -473,6 +473,7 @@ function init() {
         clearTimer = null;
         vocabularyPool = vocabularyPool.filter((v) => v.lang !== currentLang);
         areas = areas.filter((a) => a.lang !== currentLang);
+        Object.keys(sectionOrder).forEach((k) => { if (k.startsWith(`${currentLang}|`)) delete sectionOrder[k]; });
         rebuildProtected();
         savePool();
         refreshAll();

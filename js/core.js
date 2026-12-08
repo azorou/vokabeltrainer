@@ -41,6 +41,7 @@ let pendingExamId = null;
 let sessionExam = null;
 let exams = [];                     // Prüfungen: {id, name, date, ids, affect, progress}
 let areas = [];                     // Bereiche ohne Vokabeln: {lang, path}
+let sectionOrder = {};              // Reihenfolge der Unterbereiche: { "fr|Unité 1": ["Mots en contexte", ...] }
 let selectMode = false;             // Auswahlmodus in den Listen
 const selectedIds = new Set();
 let moveCtx = null;
@@ -233,6 +234,17 @@ function mergeStats(a, b) {
 }
 
 /* ================= Daten bereinigen ================= */
+/** Reihenfolge der Unterbereiche: Objekt mit Listen von Namen */
+function sanitizeOrder(o) {
+    const out = {};
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return out;
+    Object.keys(o).slice(0, 500).forEach((k) => {
+        if (!Array.isArray(o[k])) return;
+        const names = [...new Set(o[k].map((n) => String(n).trim()).filter(Boolean))].slice(0, 200);
+        if (names.length) out[k] = names;
+    });
+    return out;
+}
 /** Leere Bereiche (Kategorien ohne Vokabeln): gültige Pfade mit 1 bis 3 Ebenen, ohne Doppelte */
 function sanitizeAreas(arr) {
     const seen = new Set();
