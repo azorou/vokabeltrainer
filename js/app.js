@@ -424,6 +424,8 @@ function init() {
     $('sol-btn').addEventListener('click', () => openSolutionDialog([]));
     $('sol-form').addEventListener('submit', (e) => { e.preventDefault(); confirmSolutions(); });
     $('sol-cancel').addEventListener('click', () => $('sol-dialog').close());
+    $('sol-img-btn').addEventListener('click', () => $('sol-img').click());
+    $('sol-img').addEventListener('change', async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) await readSolutionImage(f); });
     $('txt-import-btn').addEventListener('click', importTextClick);
     $('txt-file-btn').addEventListener('click', () => $('txt-file').click());
     $('txt-file').addEventListener('change', async (e) => {

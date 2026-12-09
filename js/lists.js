@@ -166,7 +166,7 @@ function updateSelectBar() {
 }
 function setSelectMode(on) {
     selectMode = on;
-    if (!on) selectedIds.clear();
+    if (!on) { selectedIds.clear(); lastSelectedId = null; }
     renderLists();
 }
 function collectNodeItems(node) {
@@ -251,6 +251,43 @@ function confirmMove() {
     selectedIds.clear();
     refreshAll();
 }
+/* ---- "Ohne Bereich" verhält sich wie ein normaler Bereich ---- */
+const rootItems = () => langPool().filter((v) => !v.path.length);
+function nameRootItems(name) {
+    const n = String(name || '').trim().slice(0, 60);
+    if (!n) return 0;
+    const items = rootItems();
+    items.forEach((v) => { v.path = [n]; });
+    return items.length;
+}
+function moveRootItems(target) {
+    const items = rootItems();
+    items.forEach((v) => { v.path = [...target].slice(0, 3); });
+    return items.length;
+}
+function deleteRootItems() {
+    const set = new Set(rootItems());
+    vocabularyPool = vocabularyPool.filter((v) => !set.has(v));
+    return set.size;
+}
+function nameNoneSection() {
+    const n = rootItems().length;
+    const name = prompt(`Wie soll der neue Bereich für diese ${n} Vokabeln heißen?`);
+    if (!name || !name.trim()) return;
+    nameRootItems(name);
+    openSections.add(name.trim().slice(0, 60));
+    savePool();
+    refreshAll();
+}
+function deleteNoneSection() {
+    const n = rootItems().length;
+    if (!n || !confirm(`Alle ${n} Vokabeln ohne Bereich löschen?`)) return;
+    deleteRootItems();
+    rebuildProtected();
+    savePool();
+    refreshAll();
+}
+
 /* ---- Lösungskasten von Hand eingeben (Französisch) ---- */
 /** "1 ai 2 es 3 portraits" oder je Zeile "1. ai" in Nummer und Lösung zerlegen */
 function parseSolutionText(text) {
@@ -349,8 +386,13 @@ function itemMeta(v) {
     return parts.join(' · ');
 }
 
+/** Alles, was nur unsicher gelesen oder automatisch geändert wurde, kann als geprüft markiert werden */
+const hasLow = (v) => !!(v.lowc && ['term', 'de', 'sentence'].some((k) => v.lowc[k] && v.lowc[k].length));
+const needsCheck = (v) => !!((v.warn && v.warn.length) || (v.fix && v.fix.length) || hasLow(v));
+let lastSelectedId = null;
+
 function updateWarnCount() {
-    const n = langPool().filter((v) => v.warn && v.warn.length).length;
+    const n = langPool().filter(needsCheck).length;
     const el = $('warn-count');
     if (el) el.textContent = n ? `(${n})` : '';
 }
@@ -364,6 +406,22 @@ function buildItemRow(v) {
         cb.className = 'row-check';
         cb.checked = selectedIds.has(v.id);
         cb.setAttribute('aria-label', `${v.term} auswählen`);
+        cb.vid = v.id;
+        cb.addEventListener('click', (e) => {                 // Umschalt gedrückt: alles dazwischen mit auswählen
+            if (e.shiftKey && lastSelectedId != null && lastSelectedId !== v.id) {
+                const boxes = [...document.querySelectorAll('#list-tree .row-check')];
+                const a = boxes.findIndex((b) => b.vid === lastSelectedId);
+                const z = boxes.indexOf(cb);
+                if (a >= 0 && z >= 0) {
+                    for (let k = Math.min(a, z); k <= Math.max(a, z); k++) {
+                        boxes[k].checked = cb.checked;
+                        if (cb.checked) selectedIds.add(boxes[k].vid); else selectedIds.delete(boxes[k].vid);
+                    }
+                }
+            }
+            lastSelectedId = v.id;
+            updateSelectBar();
+        });
         cb.addEventListener('change', () => {
             if (cb.checked) selectedIds.add(v.id); else selectedIds.delete(v.id);
             updateSelectBar();
@@ -402,10 +460,11 @@ function buildItemRow(v) {
     }
     const acts = document.createElement('div');
     acts.className = 'item-actions';
-    if (v.warn && v.warn.length) {
+    if (needsCheck(v)) {
         acts.append(iconButton('Geprüft', `${v.term} als geprüft markieren`, () => {
             v.warn = undefined;
             v.lowc = undefined;
+            v.fix = undefined;
             savePool();
             if (onlyWarn) row.remove(); else row.replaceWith(buildItemRow(v));
             updateWarnCount();
@@ -523,7 +582,7 @@ function buildEditor(v) {
 }
 
 /** Griff zum Ziehen: Maus und Touch (Zeiger-Ereignisse), Tastatur mit Pfeil hoch/runter */
-function makeDragHandle(path) {
+function makeDragHandle(path, virtual) {
     const name = path[path.length - 1];
     const b = document.createElement('button');
     b.type = 'button';
@@ -533,9 +592,9 @@ function makeDragHandle(path) {
     b.title = 'Ziehen zum Sortieren, auf einen anderen Bereich ziehen = hineinlegen';
     b.setAttribute('data-key', path.join(' › '));
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
-    b.addEventListener('pointerdown', (e) => startSectionDrag(e, path));
+    b.addEventListener('pointerdown', (e) => startSectionDrag(e, path, virtual));
     b.addEventListener('keydown', (e) => {
-        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        if (virtual || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
         e.preventDefault();
         const parent = path.slice(0, -1);
         const sib = childNames(parent);
@@ -555,7 +614,7 @@ function finishReorder(err, focusKey) {
         if (h) h.focus();
     }
 }
-function startSectionDrag(e, path) {
+function startSectionDrag(e, path, virtual) {
     if (e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     const handle = e.currentTarget;
@@ -578,10 +637,10 @@ function startSectionDrag(e, path) {
         const sum = el && el.closest ? el.closest('summary[data-path]') : null;
         if (!sum) return;
         const tp = JSON.parse(sum.getAttribute('data-path'));
-        if (tp.length >= path.length && path.every((p, i) => tp[i] === p)) return;     // nicht in sich selbst
+        if (!virtual && tp.length >= path.length && path.every((p, i) => tp[i] === p)) return;     // nicht in sich selbst
         const r = sum.getBoundingClientRect();
         const rel = (ev.clientY - r.top) / Math.max(1, r.height);
-        const where = rel < 0.28 ? 'before' : rel > 0.72 ? 'after' : 'into';
+        const where = virtual ? 'into' : rel < 0.28 ? 'before' : rel > 0.72 ? 'after' : 'into';
         sum.classList.add(`drop-${where}`);
         drop = { tp, where };
     };
@@ -593,6 +652,13 @@ function startSectionDrag(e, path) {
         ghost.remove();
         if (ev.type === 'pointerup' && drop) {
             const d = drop;
+            if (virtual) {
+                const n = moveRootItems(d.tp);
+                openSections.add(d.tp.join(' › '));
+                finishReorder('', null);
+                setStatus(`${n} Vokabeln nach „${d.tp.join(' › ')}“ verschoben.`, 'ok');
+                return;
+            }
             const err = reorderSection(path, d.tp, d.where);
             if (!err && d.where === 'into') openSections.add(d.tp.join(' › '));
             finishReorder(err, null);
@@ -607,10 +673,11 @@ function startSectionDrag(e, path) {
 function renderNode(node, prefix, openAll) {
     const frag = document.createDocumentFragment();
 
-    const makeSection = (title, key, count, fillFn, actions, dragPath) => {
+    const makeSection = (title, key, count, fillFn, actions, dragPath, virtual) => {
         const det = document.createElement('details');
         det.className = 'sec';
         const sum = document.createElement('summary');
+        if (virtual && !openAll && !selectMode) sum.append(makeDragHandle(['Ohne Bereich'], true));
         if (dragPath) {
             sum.setAttribute('data-path', JSON.stringify(dragPath));
             if (!openAll && !selectMode) sum.append(makeDragHandle(dragPath));
@@ -670,7 +737,25 @@ function renderNode(node, prefix, openAll) {
     });
 
     if (!prefix.length && node.items.length) {
-        frag.append(makeSection('Ohne Bereich', '__none__', node.items.length, (body) => node.items.forEach((v) => body.append(buildItemRow(v))), null));
+        const none = node.items;
+        const acts = document.createElement('span');
+        acts.className = 'sec-actions';
+        if (selectMode) acts.append(iconButton('Alle wählen', 'Alle Vokabeln ohne Bereich wählen', () => toggleSelectNode({ items: none, children: new Map() })));
+        const more = document.createElement('span');
+        more.className = 'sec-actions sec-more';
+        more.hidden = true;
+        more.append(
+            iconButton('Bereich benennen', 'Diesen Vokabeln einen Bereich geben', () => nameNoneSection()),
+            iconButton('Verschieben', 'Alle Vokabeln ohne Bereich verschieben', () => { selectedIds.clear(); none.forEach((v) => selectedIds.add(v.id)); openMoveDialog('items'); }),
+            iconButton('Löschen', 'Alle Vokabeln ohne Bereich löschen', () => deleteNoneSection())
+        );
+        const moreBtn = iconButton('Mehr', 'Weitere Aktionen für Vokabeln ohne Bereich', () => {
+            more.hidden = !more.hidden;
+            moreBtn.setAttribute('aria-expanded', String(!more.hidden));
+        });
+        moreBtn.setAttribute('aria-expanded', 'false');
+        acts.append(iconButton('+ Vokabel', 'Vokabel ohne Bereich hinzufügen', () => addToSection([])), moreBtn, more);
+        frag.append(makeSection('Ohne Bereich', '__none__', none.length, (body) => none.forEach((v) => body.append(buildItemRow(v))), acts, null, true));
     }
     return frag;
 }
@@ -679,7 +764,7 @@ function renderLists() {
     $('sol-btn').hidden = currentLang !== 'fr';
     const q = listQuery.trim().toLowerCase();
     const all = langPool();
-    const items = all.filter((v) => (!q || `${v.term} ${v.de} ${v.sentence}`.toLowerCase().includes(q)) && (!onlyWarn || (v.warn && v.warn.length)));
+    const items = all.filter((v) => (!q || `${v.term} ${v.de} ${v.sentence}`.toLowerCase().includes(q)) && (!onlyWarn || needsCheck(v)));
     const tree = $('list-tree');
     tree.replaceChildren();
     const empty = $('list-empty');

@@ -440,7 +440,7 @@ async function handleBatchUpload(files) {
 
     const ctx = makeContext();
     let step = '';
-    let failed = 0, added = 0, solved = 0, boxes = 0, flags = 0, suggested = 0;
+    let failed = 0, added = 0, solved = 0, boxes = 0, flags = 0, suggested = 0, italics = 0;
     let worker;
     let deuWorker = null;
     const getDeuWorker = async () => {
@@ -492,6 +492,7 @@ async function handleBatchUpload(files) {
                             });
                         } catch (err) { console.warn('Deutsch-Durchgang übersprungen:', err); }
                     }
+                    try { italics += markItalicWords(words, page.canvas, secondColumnRange(words, page.canvas.width)); } catch (err) { console.warn('Kursiv-Erkennung übersprungen:', err); }
                     const res = parsePage(words, page.canvas.width, headerText, ctx, lang, page.canvas.height);
                     added += addEntries(res.entries, lang);
                     solved += applySolutions(res.solutions, lang);
@@ -519,9 +520,79 @@ async function handleBatchUpload(files) {
     const warnN = vocabularyPool.filter((v) => v.lang === lang && v.warn && v.warn.length).length;
     if (added) {
         const areas = [...ctx.seen].slice(0, 6).join(', ') || 'keine erkannt';
-        setStatus(`${added} neue Vokabeln erkannt${solved ? `, ${solved} Lücken-Lösungen zugeordnet` : ''}${boxes ? `, ${boxes} Kasten entfernt` : ''}${flags ? `, ${flags} Flaggen entfernt` : ''}${suggested ? `, ${suggested} Lücken-Lösungen vorgeschlagen` : ''}${failed ? `, ${failed} Bild(er) fehlgeschlagen` : ''}. Bereiche: ${areas}.${dictNote}${warnN ? ` ${warnN} Einträge sind als „Bitte prüfen“ markiert (unter „Listen“ filterbar).` : ''}`, 'ok');
+        setStatus(`${added} neue Vokabeln erkannt${solved ? `, ${solved} Lücken-Lösungen zugeordnet` : ''}${boxes ? `, ${boxes} Kasten entfernt` : ''}${flags ? `, ${flags} Flaggen entfernt` : ''}${italics ? `, ${italics} kursive Wörter zum Prüfen markiert` : ''}${suggested ? `, ${suggested} Lücken-Lösungen vorgeschlagen` : ''}${failed ? `, ${failed} Bild(er) fehlgeschlagen` : ''}. Bereiche: ${areas}.${dictNote}${warnN ? ` ${warnN} Einträge sind als „Bitte prüfen“ markiert (unter „Listen“ filterbar).` : ''}`, 'ok');
     } else {
         setStatus(`Keine neuen Vokabeln erkannt${failed ? ` (${failed} Bild(er) fehlgeschlagen)` : ''}. Prüfe, ob die richtige Sprache oben gewählt ist, und nutze gut lesbare Seiten mit 3 Spalten.`, 'error');
+    }
+}
+
+/* ================= Kursive Wörter erkennen (Neigung der senkrechten Striche) ================= */
+/** Neigung eines Wortbildes: 0 = aufrecht, etwa -0,2 = kursiv (Grauwerte 0 bis 255, Zeile für Zeile) */
+function slantOf(gray, w, h) {
+    let mn = 255;
+    let mx = 0;
+    for (let i = 0; i < gray.length; i++) { if (gray[i] < mn) mn = gray[i]; if (gray[i] > mx) mx = gray[i]; }
+    if (mx - mn < 60) return 0;
+    const thr = (mn + mx) / 2;
+    let best = -1;
+    let bs = 0;
+    for (let k = -18; k <= 7; k++) {
+        const s = k * 0.025;
+        const cols = new Float64Array(w + 2 * h + 2);
+        for (let y = 0; y < h; y++) {
+            const off = Math.round(s * (h / 2 - y)) + h;
+            for (let x = 0; x < w; x++) if (gray[y * w + x] < thr) cols[off + x] += 1;
+        }
+        let sc = 0;
+        for (let i = 0; i < cols.length; i++) sc += cols[i] * cols[i];
+        if (sc > best) { best = sc; bs = s; }
+    }
+    return bs;
+}
+const isItalicSlant = (s) => s <= -0.125;
+/** Kursiv gedruckte Wörter der deutschen Spalte als unsicher markieren (zum Prüfen). Ist fast die ganze Spalte kursiv, ist das nur der Stil. */
+function markItalicWords(words, canvas, range) {
+    if (!range) return 0;
+    const g = canvas.getContext('2d');
+    const cand = words.filter((w) => w.text && w.bbox.x0 >= range.x0 && w.bbox.x0 < range.x1 && (w.text.match(/\p{L}/gu) || []).length >= 5);
+    const res = cand.map((w) => {
+        const x = Math.max(0, Math.floor(w.bbox.x0));
+        const y = Math.max(0, Math.floor(w.bbox.y0));
+        const ww = Math.min(canvas.width - x, Math.ceil(w.bbox.x1 - w.bbox.x0));
+        const hh = Math.min(canvas.height - y, Math.ceil(w.bbox.y1 - w.bbox.y0));
+        if (ww < 12 || hh < 8) return [w, false];
+        const d = g.getImageData(x, y, ww, hh).data;
+        const gray = new Uint8Array(ww * hh);
+        for (let i = 0; i < gray.length; i++) gray[i] = d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11;
+        return [w, isItalicSlant(slantOf(gray, ww, hh))];
+    });
+    const it = res.filter((r) => r[1]);
+    if (!res.length || it.length > res.length * 0.6) return 0;
+    it.forEach(([w]) => { w.confidence = Math.min(w.confidence == null ? 100 : w.confidence, 45); w.ital = true; });
+    return it.length;
+}
+
+/** Bild eines Lösungskastens lesen und den Text ins Feld der Eingabe schreiben (zum Prüfen) */
+async function readSolutionImage(file) {
+    const msg = (t, ok) => { const el = $('sol-msg'); el.textContent = t; el.style.color = ok ? '#2c6e2f' : '#c0392b'; el.hidden = !t; };
+    if (typeof Tesseract === 'undefined') { msg('Die Texterkennung ist nicht geladen (Internet nötig).'); return; }
+    msg('Lese den Kasten...', true);
+    let worker;
+    try {
+        const bmp = await createImageBitmap(file);
+        const canvas = canvasFromBitmap(bmp, 0, 0, bmp.width, bmp.height, 1800);
+        worker = await Tesseract.createWorker(LANGS[currentLang].ocr, 1, { logger: () => {} });
+        try { await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' }); } catch (e) { /* optional */ }
+        const { data } = await worker.recognize(canvas);
+        const text = (data.text || '').replace(/[|¦]/g, ' ').trim();
+        $('sol-text').value = text;
+        const n = Object.keys(parseSolutionText(text)).length;
+        msg(n ? `${n} Lösungen gelesen. Bitte kurz prüfen, dann „Zuordnen“ drücken.` : 'Keine Lösungen erkannt. Bitte den Text im Feld von Hand ergänzen.', !!n);
+    } catch (err) {
+        console.error(err);
+        msg('Das Bild konnte nicht gelesen werden.');
+    } finally {
+        if (worker) { try { await worker.terminate(); } catch (e) { /* egal */ } }
     }
 }
 
@@ -533,7 +604,7 @@ function parseTextVocab(text, lang, basePath) {
     const body = lines.filter((l) => !l.startsWith('#'));
     const many = (re) => body.length && body.filter((l) => re.test(l)).length >= body.length * 0.6;
     const SEP = body.some((l) => l.includes('\t')) ? '\t' : many(/;/) ? ';' : many(/\s[–—-]\s/) ? /\s[–—-]\s/ : many(/\s=\s/) ? /\s=\s/ : null;
-    if (!SEP) return [];
+    if (!SEP) return (String(text).match(/\[[^\]\n]{2,}\]/g) || []).length >= 2 ? parseFlowText(text, lang, basePath) : [];     // aus dem Buch kopierter Fließtext
     const clean = (c) => String(c || '').trim().replace(/^"([\s\S]*)"$/, '$1').replace(/""/g, '"').trim();
     const pathOf = (s) => s.split(/[>›/]/).map((x) => x.trim()).filter(Boolean).slice(0, 3);
     let path = [...(basePath || [])];
@@ -552,10 +623,14 @@ function parseTextVocab(text, lang, basePath) {
     });
     return out;
 }
-function importTextClick() {
+async function importTextClick() {
     const text = $('txt-input').value;
     if (!text.trim()) { setStatus('Bitte zuerst Text einfügen oder eine Datei laden.', 'error'); return; }
     const ctx = makeContext();
+    if (/\[[^\]\n]{2,}\]/.test(text) && autofixOn()) {      // Wörterbücher helfen, Deutsch und Satz zu trennen
+        setStatus('Lade Wörterbücher...');
+        try { await ensureDicts([currentLang === 'fr' ? 'fr' : 'en', 'de']); } catch (e) { /* ohne weiter */ }
+    }
     const entries = parseTextVocab(text, currentLang, ctx.l.filter(Boolean));
     if (!entries.length) { setStatus('Keine Vokabeln erkannt. Pro Zeile: Stichwort, dann Tab oder Semikolon, dann Deutsch (optional: Satz).', 'error'); return; }
     const added = addEntries(entries, currentLang);

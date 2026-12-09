@@ -69,7 +69,7 @@ function phoneticLine(text, lang) {
     if (toks.some((t) => PHON_CHARS.test(t))) return true;
     return toks.every((t) => unknownTok(t, lang) || phonCue(t) || !/\p{L}/u.test(t));
 }
-function parseHeadword(raw, lang) {
+function parseHeadword(raw, lang, keepDigits) {
     const tokens = raw.replace(/^[\s\d*.]+/, '').split(/\s+/).filter(Boolean);
     while (tokens.length && /^\(.{0,3}\)$/.test(tokens[0])) tokens.shift();     // Marker wie "(é)"
     const hasBracket = tokens.some((t) => t.includes('['));
@@ -96,7 +96,7 @@ function parseHeadword(raw, lang) {
     }
     return kept.filter((t) => !GRAM_TAGS.test(t)).join(' ')
         .replace(/\((?:no\s+)?pl\.?\)/gi, ' ')
-        .replace(/[^\p{L}\s/.'’()-]/gu, '')
+        .replace(keepDigits ? /[^\p{L}\p{N}\s/.'’()-]/gu : /[^\p{L}\s/.'’()-]/gu, '')
         .replace(/\s*\/\s*/g, ' / ')
         .replace(/\s+/g, ' ')
         .replace(/[.\s]+$/, '')
@@ -154,6 +154,19 @@ function extractSentence(lines, lang, term) {
 }
 
 /** Lücken des Buchs ("-" + hochgestellte Nummer) werden zu "_____", die Nummern werden gemerkt */
+/** Gaps mit unleserlicher Hochzahl bekommen die Nummer aus der Reihenfolge (1 ? 3 ergibt 2; nach 4 folgt 5) */
+function inferGapNumbers(entries) {
+    const gaps = entries.flatMap((e) => e.gaps || []);
+    gaps.forEach((g, i) => {
+        if (!g.sym || g.n != null) return;
+        let p = null;
+        let q = null;
+        for (let j = i - 1; j >= 0; j--) if (gaps[j].n != null) { p = gaps[j].n; break; }
+        for (let j = i + 1; j < gaps.length; j++) if (gaps[j].n != null) { q = gaps[j].n; break; }
+        if (p != null && q != null) { if (q - p === 2) g.n = p + 1; } else if (p != null) g.n = p + 1;
+        else if (q != null && q > 1) g.n = q - 1;
+    });
+}
 function convertGaps(sentence) {
     const toks = sentence.split(/\s+/).filter(Boolean);
     const out = [];
@@ -168,15 +181,19 @@ function convertGaps(sentence) {
         }
         lastNoNum = null;
         // Lückenzeichen: Bindestrich, Gedankenstrich oder Tilde, danach oft die hochgestellte Nummer
-        const m = t.match(/^((?:\S*?['’])?)([-–—‑−~˜∼]+)([⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2}|[*'’`´°^•·]{1,2})?([.,;:!?»”)"]*)$/);
+        const m = t.match(/^((?:\S*?['’])?)([-–—‑−~˜∼]+)([⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2}|[^\s\p{L}\p{N}.,;:!?»”)"~\-–—‑−˜∼]{1,2}|[lIi|oOzZsSgG])?([.,;:!?»”)"]*)$/u);
         if (m) {
             const [, prefix, dashes, num, trail] = m;
             const plain = /^[-‑−~˜∼]+$/.test(dashes);
-            const numOk = !!num && /^(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2})$/.test(num);   // sonst falsch gelesene Hochzahl (*, ')
+            const numOk = !!num && /^(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d{1,2})$/.test(num);
+            // falsch gelesene Hochzahl: Sonderzeichen (* ' ° ...), bei einer echten Tilde auch einzelne Buchstaben (l I | o z s g)
+            const symOk = !!num && !numOk && (/^[^\p{L}\p{N}]{1,2}$/u.test(num) || (/[~˜∼]/.test(dashes) && /^[lIi|oOzZsSgG]$/.test(num)));
+            if (num && !numOk && !symOk) { out.push(t); continue; }
             const prevEnds = i === 0 || /[.?!»"”:]$/.test(toks[i - 1]);
             // Ein alleinstehender Gedankenstrich (– / —) am Satzanfang oder nach Satzende ist ein Dialogstrich, keine Lücke
             if (numOk || plain || prefix || !prevEnds) {
                 const gap = { n: numOk ? supToNum(num) : null, a: '', auto: false, alts: [] };
+                if (symOk) gap.sym = true;                 // Nummer war da, wurde aber nicht gelesen
                 gaps.push(gap);
                 if (!numOk) lastNoNum = gap;
                 out.push(`${prefix}${GAP}${trail}`);
@@ -334,6 +351,100 @@ async function mergeColumnPass(words, pageW, readCol) {
     return [...words.filter((w) => !(w.bbox.x0 >= r.x0 - 1 && w.bbox.x0 < r.x1)), ...fresh];
 }
 
+/* ================= Fließtext, aus dem Buch oder PDF kopiert =================
+   Muster je Eintrag: Stichwort [Lautschrift] (Grammatikkürzel) (englischer Hinweis) Deutsch Satz mit ~ und Zahl.
+   Spalten gehen beim Kopieren verloren; Deutsch und Satz stehen hintereinander in einer Zeile. */
+const FR_WORDS = new Set('je tu il elle on nous vous ils elles le la les un une des du de et est sont pas que qui dans pour avec sur sous mon ma mes ton ta tes son sa ses notre nos votre vos leur leurs ce cette ces au aux en ne se mais ou où très plus moins quand comme si y a ai as avons avez ont suis sommes êtes fait fais va vais vont avait était sera ni car donc alors aussi encore toujours jamais rien tout tous toute toutes ici là sans chez entre vers depuis pendant après avant hier'.split(' '));
+const EN_WORDS = new Set('the a an is are was were be been to of in and it he she they we you i that this with for on at by from as not or but have has had do does did will would can could should may might there their its his her our your my me him them what which who when where how if so than then these those into about over under'.split(' '));
+const DE_WORDS = new Set('der die das den dem des ein eine einen einem einer eines und oder sich jdn jdm jmdn jmdm etw zu von mit für über auf aus bei nach vor um durch gegen ohne sein haben werden wird ist sind war nicht auch noch nur sehr wenn dass als wie'.split(' '));
+/** Sprache eines Wortes: positiv = Satzsprache (fr/en), negativ = Deutsch, 0 = unklar */
+function tokLang(tok, lang) {
+    const w = tok.replace(/^[("„«‹]+|[.,;:!?)"”»›]+$/g, '');
+    if (!w) return 0;
+    if (/^~\d{0,2}$/.test(w)) return 2;
+    const lw = w.toLowerCase();
+    if (/[äöüß]/i.test(w) || DE_WORDS.has(lw)) return -1.5;
+    if (lang === 'fr') {
+        if (/^(?:j|l|d|n|s|m|t|c|qu|jusqu|lorsqu|puisqu)['’]/i.test(w)) return 2;
+        if (/[éèêàâçîôûëïœ]/i.test(w)) return 1;
+        if (FR_WORDS.has(lw)) return 1;
+    } else if (EN_WORDS.has(lw) || /^[A-Za-z]+['’](?:s|t|re|ve|ll|d|m)$/.test(w)) return 1;
+    if (typeof hasDict === 'function') {
+        const inL = hasDict(lang) && wordKnown(lw, lang);
+        const inD = hasDict('de') && wordKnown(w, 'de');
+        if (inL && !inD) return 0.8;
+        if (inD && !inL) return -0.8;
+    }
+    return 0;
+}
+/** Index des ersten Wortes des Satzes (nach der deutschen Übersetzung) oder -1 */
+function splitDeSentence(tokens, lang) {
+    const L = tokens.map((t) => tokLang(t, lang));
+    let best = -1;
+    let bestScore = -Infinity;
+    for (let i = 1; i < tokens.length; i++) {
+        if (!/^[\p{Lu}~«–—]/u.test(tokens[i])) continue;                  // Satzanfang: Großbuchstabe oder ~
+        let s = 0;
+        for (let j = 0; j < i; j++) { s -= L[j]; if (j > 0 && /^\p{Lu}/u.test(tokens[j])) s += 0.4; }   // deutsche Substantive
+        for (let j = i; j < tokens.length; j++) s += L[j];
+        if (tokens.slice(i).some((x) => x.includes('~'))) s += 2;
+        if (s > bestScore) { bestScore = s; best = i; }
+    }
+    return best;
+}
+function parseFlowText(text, lang, basePath) {
+    let t = String(text).replace(/\r/g, '').replace(/\u00a0/g, ' ');
+    t = t.replace(/~[ \t]*\n?[ \t]*(\d{1,2})(?=[.,;:!?]?(?:[ \t]|\n|$))/g, '~$1');    // Hochzahl steht oft auf der nächsten Zeile
+    const lines = t.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
+        .filter((l) => !/^\d{1,2}[.,]?$/.test(l) && !/^(?:e|→|↔|⇒|>)\s+\S/.test(l) && !ARROW_RE.test(l) && !/^(?:Fr|Lat)\.?\s/.test(l));
+    const isHead = (i) => {
+        const l = lines[i];
+        const b = l.indexOf('[');
+        if (b > 0 && l.indexOf(']', b) > b && /\p{L}{2}/u.test(l.slice(0, b))) return true;
+        return b === -1 && i + 1 < lines.length && lines[i + 1].startsWith('[') && !l.includes('~') && l.length <= 70 && /\p{L}/u.test(l);
+    };
+    let path = [...(basePath || [])];
+    const blocks = [];
+    let cur = null;
+    lines.forEach((l, i) => {
+        const hs = !l.includes('~') && !l.includes('[') ? parseHeading(l) : [];
+        if (hs.length) { hs.forEach((h) => { path = path.slice(0, h.level); path[h.level] = h.name; }); return; }
+        if (isHead(i)) { cur = { path: [...path], lines: [l] }; blocks.push(cur); } else if (cur) cur.lines.push(l);
+    });
+    const stripGram = (s) => { const w = s.split(' '); while (w.length && GRAM_TAGS.test(w[0])) w.shift(); return w.join(' '); };
+    const isGloss = (l) => { const w = l.split(' '); return w.length <= 3 && w.every((x) => /^[a-z][a-z'’-]*$/.test(x)); };
+    const out = [];
+    blocks.forEach((b) => {
+        const first = b.lines[0];
+        const bi = first.indexOf('[');
+        let headRaw;
+        let rest;
+        if (bi > 0) { headRaw = first.slice(0, bi); rest = [first.slice(first.indexOf(']', bi) + 1), ...b.lines.slice(1)]; }
+        else { headRaw = first; const sec = b.lines[1] || ''; rest = [sec.slice(sec.indexOf(']') + 1), ...b.lines.slice(2)]; }
+        rest = rest.map((x) => x.trim());
+        rest[0] = stripGram(rest[0] || '');
+        rest = rest.filter(Boolean);
+        if (lang === 'fr') while (rest.length > 1 && isGloss(rest[0])) rest.shift();   // englischer Hinweis neben der Flagge
+        let joined = '';
+        rest.forEach((l) => {      // "(Abschluss-)" + "Zeugnis" ohne Leerzeichen, Silbentrennung zusammenziehen
+            if (!joined) joined = l;
+            else if (/-\)$/.test(joined)) joined += l;
+            else if (joined.endsWith('-')) joined = /^\p{Ll}/u.test(l) ? joined.slice(0, -1) + l : joined + l;
+            else joined += ` ${l}`;
+        });
+        const tokens = joined.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+        const term = parseHeadword(headRaw.trim(), lang, true);
+        if (!term || !tokens.length) return;
+        const i = splitDeSentence(tokens, lang);
+        const de = cleanGerman(i < 0 ? tokens.join(' ') : tokens.slice(0, i).join(' '));
+        const sent = i < 0 ? '' : tokens.slice(i).join(' ');
+        const conv = lang === 'fr' ? convertGaps(sent) : { text: sent, gaps: [] };
+        out.push({ term, de, sentence: conv.text, gaps: conv.gaps, path: b.path, warn: i < 0 ? ['Deutsch und Satz konnten nicht getrennt werden'] : undefined });
+    });
+    inferGapNumbers(out);
+    return out;
+}
+
 function parsePage(rawWords, pageW, headerText, ctx, lang, pageH) {
     const result = { entries: [], solutions: [] };
     const all = rawWords
@@ -478,5 +589,6 @@ function parsePage(rawWords, pageW, headerText, ctx, lang, pageH) {
             result.entries.push(ev.entry);
         }
     }
+    inferGapNumbers(result.entries);
     return result;
 }

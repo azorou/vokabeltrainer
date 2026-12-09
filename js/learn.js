@@ -375,7 +375,9 @@ function fillGapSuggestions(lang) {
             if (g.a && !g.auto) return;                   // Buch-Lösungen bleiben; frühere Vorschläge werden neu berechnet
             const s = suggestGap(v, i);
             if (!s) return;
-            g.a = s.a;
+            const before = v.sentence.split(GAP).slice(0, i + 1).join('x');
+            const atStart = !/[\p{L}\p{N}]/u.test(before) || /[.!?…]["»”)]?\s*$/.test(before);     // Satzanfang: Großbuchstabe
+            g.a = atStart ? s.a.charAt(0).toUpperCase() + s.a.slice(1) : s.a;
             g.alts = s.alts;
             g.auto = true;
             any = true;
