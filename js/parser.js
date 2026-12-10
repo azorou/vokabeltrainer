@@ -128,6 +128,7 @@ function fixPunct(s) {
         .replace(/([,;!?])(?=\p{L})/gu, '$1 ')
         .replace(/(\p{Ll})\.(?=\p{Lu}\p{Ll})/gu, '$1. ')
         .replace(/\s{2,}/g, ' ')
+        .replace(/(\p{L})\s*['’](-\p{L}+)\s*['’]/gu, '$1 ’$2’')          // Endung in Anführungszeichen: suffix ’-ify’ (nach dem Entfernen der Leerzeichen vor ’)
         .trim();
 }
 
@@ -139,15 +140,21 @@ function extractSentence(lines, lang, term) {
         const first = normAns(left).split(' ')[0] || '';
         return first.startsWith(stem);
     };
-    const isRelation = (l) => {
-        let m = l.match(/^([^=→↔←–—~]{1,40}?)\s*(?:=|→|↔|←|–|—|~|<->|->|<-)\s*\S/u);
+    const isRelation = (l, first) => {
+        // ~ ist im Französischen die Lücke, deshalb zählt es in der ersten Zeile nicht als Beziehung
+        let m = (first ? l.match(/^([^=→↔←–—~]{1,40}?)\s*(?:=|→|↔|←|–|—|<->|->|<-)\s*\S/u) : l.match(/^([^=→↔←–—~]{1,40}?)\s*(?:=|→|↔|←|–|—|~|<->|->|<-)\s*\S/u));
         if (!m) m = l.match(/^(.{1,40}?)\s-\s\S/u);
         return !!m && startsWithTerm(m[1]);
+    };
+    const shortRelation = (l) => {
+        if (!isRelation(l, true)) return false;
+        const right = l.split(/\s*(?:=|→|↔|←|–|—|<->|->|<-)\s*|\s-\s/)[1] || '';
+        return right.trim().split(/\s+/).filter(Boolean).length <= 3;
     };
     const out = [];
     for (const l of lines) {
         if (/^(Fr|Lat)\.?\s/i.test(l) || ARROW_RE.test(l)) break;
-        if (out.length && (/\s=\s/.test(l) || isRelation(l))) break;
+        if (out.length ? (/\s=\s/.test(l) || isRelation(l)) : shortRelation(l)) break;     // Synonyme und Ableitungen (rechts höchstens 3 Wörter) sind kein Beispielsatz, längere Erklärungen bleiben
         out.push(l);
     }
     return fixPunct(joinFrench(out));
@@ -377,26 +384,93 @@ function tokLang(tok, lang) {
     }
     return 0;
 }
+/* ---- Text und Bild zusammen: das Bild liefert nur die Spalten, die Wörter kommen aus dem Text ---- */
+const foldTok = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^a-z0-9~]/g, '');
+/** Erkannte Wörter der Seiten in Lesereihenfolge (Zeile für Zeile) mit ihrer Spalte (0 = Stichwort, 1 = Deutsch, 2 = Satz) */
+function ocrSequence(pages) {
+    const seq = [];
+    (pages || []).forEach((pg) => {
+        const all = (pg.words || [])
+            .map((w) => ({ t: (w.text || '').trim(), c: w.confidence, x0: w.bbox.x0, x1: w.bbox.x1, y0: w.bbox.y0, y1: w.bbox.y1 }))
+            .filter((w) => w.t && !(w.c < 15 && w.t.length <= 2));
+        if (all.length < 6) return;
+        all.forEach((w) => { w.yc = (w.y0 + w.y1) / 2; });
+        const medH = median(all.map((w) => w.y1 - w.y0));
+        const starts = findColumnStarts(all, pg.width, medH);
+        const margin = pg.width * 0.012;
+        const colOf = (w) => { if (!starts) return null; let c = 0; starts.forEach((s, k) => { if (w.x0 >= s - margin) c = k; }); return c; };
+        groupLines(all, medH).forEach((l) => l.words.forEach((w) => { const f = foldTok(w.t); if (f) seq.push({ f, col: colOf(w) }); }));
+    });
+    return seq;
+}
+/** Spalte jedes Textwortes: das Wort wird im erkannten Bild gesucht (ähnlich genug), state.p merkt die Stelle */
+function hintTokens(tokens, seq, state) {
+    const sim = (a, b) => { if (!a || !b) return 0; if (a === b) return 1; const m = Math.max(a.length, b.length); return m < 4 ? 0 : 1 - levenshtein(a, b) / m; };
+    return tokens.map((t) => {
+        const f = foldTok(t);
+        if (f.length < 3) return null;
+        let best = -1;
+        let bestV = 0;
+        const lo = Math.max(0, state.p - 4);
+        const hi = Math.min(seq.length, state.p + 70);
+        for (let j = lo; j < hi; j++) {
+            const sc = sim(f, seq[j].f);
+            if (sc < 0.7) continue;
+            const v = sc - 0.004 * Math.abs(j - state.p);
+            if (v > bestV) { bestV = v; best = j; }
+        }
+        if (best < 0) return null;
+        state.p = Math.max(state.p, best + 1);
+        return seq[best].col;
+    });
+}
+
 /** Index des ersten Wortes des Satzes (nach der deutschen Übersetzung) oder -1 */
-function splitDeSentence(tokens, lang) {
+function splitDeSentence(tokens, lang, stem, hints) {
     const L = tokens.map((t) => tokLang(t, lang));
+    if (hints) hints.forEach((h, j) => { if (h === 1) L[j] -= 2; else if (h === 2) L[j] += 2; });     // Spalte aus dem Bild: 1 = Deutsch, 2 = Satz
     let best = -1;
     let bestScore = -Infinity;
     for (let i = 1; i < tokens.length; i++) {
-        if (!/^[\p{Lu}~«–—]/u.test(tokens[i])) continue;                  // Satzanfang: Großbuchstabe oder ~
+        const startsLikeTerm = stem && stem.length >= 3 && (normAns(tokens[i]).startsWith(stem) || (/^to$/i.test(tokens[i]) && normAns(tokens[i + 1] || '').startsWith(stem)));
+        if (!/^[\p{Lu}~«–—]/u.test(tokens[i]) && !startsLikeTerm) continue;   // Satzanfang: Großbuchstabe, ~ oder das Stichwort selbst (Erklärung "to proclaim = ...")
         let s = 0;
         for (let j = 0; j < i; j++) { s -= L[j]; if (j > 0 && /^\p{Lu}/u.test(tokens[j])) s += 0.4; }   // deutsche Substantive
         for (let j = i; j < tokens.length; j++) s += L[j];
         if (tokens.slice(i).some((x) => x.includes('~'))) s += 2;
+        const pos = L.slice(i).reduce((a, b) => a + Math.max(b, 0), 0);
+        if (pos < 2) continue;                                              // zu wenig Hinweise auf einen Satz (z. B. nur Deutsch)
         if (s > bestScore) { bestScore = s; best = i; }
     }
     return best;
 }
-function parseFlowText(text, lang, basePath) {
+/** Zusatzzeilen wie bei der Bilderkennung weglassen: Ableitungen/Synonyme (→ ↔ « » ≈ =, rechts höchstens 3 Wörter), "Lat."/"Fr."-Zeilen und alles danach */
+function cutRelations(lines, term) {
+    const stem = stemOf(coreWord(term || '')).slice(0, 6);
+    const out = [];
+    for (const l of lines) {
+        if (/^(?:Fr|Lat)\.?\s/i.test(l)) break;
+        const tk = l.split(' ');
+        const k = tk.findIndex((x, i) => /^(?:→|↔|⇒|⇔|←|«»|»«|<->|->|<-|≈)$/.test(x) || (x === '=' && i > 0)
+            || (/^[–—-]$/.test(x) && i > 0 && stem.length >= 3 && normAns(tk[i - 1]).startsWith(stem)));
+        if (k < 0) { out.push(l); continue; }
+        const right = tk.slice(k + 1);
+        if (/^(?:=|[–—-])$/.test(tk[k]) && right.length > 3) { out.push(l); continue; }   // längere Erklärung bleibt (wie bei der Bilderkennung)
+        let start = k - 1;
+        while (start > 0 && /^(?:to|a|an|the)$/i.test(tk[start - 1])) start--;
+        const kept = tk.slice(0, Math.max(0, start)).join(' ').trim();
+        if (kept) out.push(kept);
+        else if (k <= 1 || start <= 0) { /* ganze Zeile war eine Beziehung */ }
+    }
+    return out;
+}
+function parseFlowText(text, lang, basePath, pages) {
+    const seq = pages && pages.length ? ocrSequence(pages) : null;
+    const hstate = { p: 0 };
     let t = String(text).replace(/\r/g, '').replace(/\u00a0/g, ' ');
     t = t.replace(/~[ \t]*\n?[ \t]*(\d{1,2})(?=[.,;:!?]?(?:[ \t]|\n|$))/g, '~$1');    // Hochzahl steht oft auf der nächsten Zeile
     const lines = t.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
-        .filter((l) => !/^\d{1,2}[.,]?$/.test(l) && !/^(?:e|→|↔|⇒|>)\s+\S/.test(l) && !ARROW_RE.test(l) && !/^(?:Fr|Lat)\.?\s/.test(l));
+        .filter((l) => !/^\d{1,2}[.,]?$/.test(l) && !/^(?:e|→|↔|⇒|>)\s+\S/.test(l));
     const isHead = (i) => {
         const l = lines[i];
         const b = l.indexOf('[');
@@ -425,6 +499,8 @@ function parseFlowText(text, lang, basePath) {
         rest[0] = stripGram(rest[0] || '');
         rest = rest.filter(Boolean);
         if (lang === 'fr') while (rest.length > 1 && isGloss(rest[0])) rest.shift();   // englischer Hinweis neben der Flagge
+        const term0 = parseHeadword(headRaw.trim(), lang, true);
+        rest = cutRelations(rest, term0).map((x) => x.split(' ').filter((w) => !/^[!|•]+$/.test(w)).join(' ')).filter(Boolean);   // Beziehungen, Fr./Lat., rotes ! weglassen
         let joined = '';
         rest.forEach((l) => {      // "(Abschluss-)" + "Zeugnis" ohne Leerzeichen, Silbentrennung zusammenziehen
             if (!joined) joined = l;
@@ -433,13 +509,15 @@ function parseFlowText(text, lang, basePath) {
             else joined += ` ${l}`;
         });
         const tokens = joined.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
-        const term = parseHeadword(headRaw.trim(), lang, true);
+        const term = term0;
         if (!term || !tokens.length) return;
-        const i = splitDeSentence(tokens, lang);
+        const hints = seq && seq.length ? hintTokens(tokens, seq, hstate) : null;
+        const i = splitDeSentence(tokens, lang, stemOf(coreWord(term)).slice(0, 6), hints);
         const de = cleanGerman(i < 0 ? tokens.join(' ') : tokens.slice(0, i).join(' '));
         const sent = i < 0 ? '' : tokens.slice(i).join(' ');
+        const unsplit = i < 0 && tokens.length > 6;
         const conv = lang === 'fr' ? convertGaps(sent) : { text: sent, gaps: [] };
-        out.push({ term, de, sentence: conv.text, gaps: conv.gaps, path: b.path, warn: i < 0 ? ['Deutsch und Satz konnten nicht getrennt werden'] : undefined });
+        out.push({ term, de, sentence: conv.text, gaps: conv.gaps, path: b.path, warn: unsplit ? ['Deutsch und Satz konnten nicht getrennt werden'] : undefined });
     });
     inferGapNumbers(out);
     return out;
@@ -560,7 +638,8 @@ function parsePage(rawWords, pageW, headerText, ctx, lang, pageH) {
         const conv = lang === 'fr' ? convertGaps(rawSent) : { text: rawSent, gaps: [] };
         conv.text = fixPeriodsCommas(conv.text, 'sentence');
         const okTerm = /^\(?\p{L}/u.test(term) && term.split(' ').length <= 11;
-        const okSent = lang === 'fr' || conv.text.length > 5;   // französische Einträge dürfen ohne Satz sein
+        const hasPhon = /\[/.test(termLines.join(' ')) || PHON_CHARS.test(termLines.join(' '));
+        const okSent = lang === 'fr' || conv.text.length > 5 || (de.length >= 3 && hasPhon);   // ohne Satz nur mit Lautschrift (sicheres Zeichen für eine Vokabelzeile)
         if (!(okTerm && de.length > 1 && okSent)) return;
 
         const inRow = (arr) => arr.filter((w) => w.yc >= row.top && w.yc < row.end);

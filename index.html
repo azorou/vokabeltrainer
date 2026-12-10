@@ -391,6 +391,21 @@
                 <button type="button" class="info-btn" data-info="Bilder im Querformat mit zwei Buchseiten werden in der Mitte geteilt. Bei einer einzelnen Seite im Querformat abschalten." aria-label="Information" aria-expanded="false">i</button></label>
             </details>
 
+            <details class="manual" id="collect-box" style="margin-top:10px;">
+                <summary>Seiten sammeln (Foto, Text, Lösungskasten) und gemeinsam einlesen</summary>
+                <p style="margin:8px 0;">So geht es <button type="button" class="info-btn" data-info="Pro Seite gibst du an, was du hast: ein Foto, kopierten Text, einen Lösungskasten oder alles zusammen. Sind Foto und Text da, kommen die Wörter aus dem Text und das Foto sagt nur, was in welcher Spalte steht. Der Bereich kommt aus den Kategorie-Feldern oben. Erst „Alle Seiten einlesen“ legt die Vokabeln an, bis dahin kannst du Seiten entfernen." aria-label="Information" aria-expanded="false">i</button></p>
+                <label class="field"><span>Foto der Seite (optional)</span><input type="file" id="col-img" accept="image/*" multiple></label>
+                <label class="field"><span>Kopierter Text (optional)</span><textarea id="col-text" rows="5" style="width:100%;"></textarea></label>
+                <label class="field"><span>Lösungskasten (optional, mit Nummern)</span><textarea id="col-kasten" rows="2" style="width:100%;"></textarea></label>
+                <button type="button" id="col-kasten-img-btn" class="block secondary">Bild vom Lösungskasten lesen</button>
+                <input type="file" id="col-kasten-img" class="sr-only" accept="image/*">
+                <p id="col-msg" class="status" role="status" hidden></p>
+                <button type="button" id="col-add-btn" class="block nav-btn">Seite zur Liste hinzufügen</button>
+                <ul id="col-list" class="plain"></ul>
+                <button type="button" id="col-run-btn" class="block nav-btn" hidden>Alle Seiten einlesen</button>
+                <button type="button" id="col-clear-btn" class="block secondary" hidden>Liste leeren</button>
+            </details>
+
             <details class="manual" id="text-box" style="margin-top:10px;">
                 <summary>Ohne Foto importieren (Text, Tabelle oder PDF)</summary>
                 <p style="margin:8px 0;">Format <button type="button" class="info-btn" data-info="Pro Zeile eine Vokabel: Stichwort, dann Tab oder Semikolon, dann Deutsch, optional dann Beispielsatz. So exportiert auch Quizlet (Tab) und Excel (CSV mit Semikolon). Eine Zeile mit # setzt den Bereich, z. B. # Unité 1 &gt; Volet 2. Lautschrift in [eckigen Klammern] wird ignoriert. Bei Französisch stehen ~ oder ___ im Satz für das Stichwort. Die Kategorie-Felder oben gelten für alle Zeilen ohne eigenen Bereich. PDF: Der Knopf liest PDFs, in denen sich der Text markieren lässt (z. B. Vokabellisten zum Download vom Verlag). Das ist viel genauer als Fotos, weil nichts erkannt werden muss. Gescannte Seiten haben keinen Text und müssen als Bild importiert werden." aria-label="Information" aria-expanded="false">i</button></p>

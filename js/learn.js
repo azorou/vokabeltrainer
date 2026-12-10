@@ -632,19 +632,39 @@ const cleanDe = (s) => s.toLowerCase().replace(/[.,;:!?"“”„()]/g, ' ').rep
 const DE_PLACEHOLDER = /(?<![\p{L}])(?:jmdn|jdn|jmd|jmdm|jdm|jmds|etw)(?![\p{L}])/gu;
 const deUmlaut = (s) => s.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
 /** Alle akzeptierten deutschen Antworten: mehrere Bedeutungen (; ,), Klammern optional, a/b, Artikel und jmd/etw optional */
+const PH_WORDS = 'jmdn|jdn|jmd|jmdm|jdm|jmds|etw';
+const PH_GROUP = new RegExp(`(?<![\\p{L}])(?:${PH_WORDS})\\.?(?:\\s*/\\s*(?:${PH_WORDS})\\.?)*(?![\\p{L}])`, 'iu');
+const DE_PREP = new Set(['von', 'an', 'auf', 'für', 'mit', 'über', 'um', 'zu', 'bei', 'nach', 'aus', 'in', 'vor', 'gegen', 'unter', 'durch', 'zwischen']);
+/** "jdn/etw. verwechseln": ohne Platzhalter oder mit einem davon ist alles richtig */
+function placeholderVariants(s) {
+    const m = s.match(PH_GROUP);
+    if (!m) return [s];
+    const alts = m[0].split('/').map((a) => a.replace(/\./g, '').trim());
+    return [s.replace(m[0], ' '), ...alts.map((a) => s.replace(m[0], a))].map((x) => x.replace(/\s+/g, ' ').trim());
+}
 function deTargets(de) {
     const out = new Set();
     const add = (v) => {
-        const t = cleanDe(v).replace(DE_PLACEHOLDER, ' ').replace(/\s+/g, ' ').trim();
+        const raw = cleanDe(v).replace(/\s+/g, ' ').trim();
+        const t = raw.replace(DE_PLACEHOLDER, ' ').replace(/\s+/g, ' ').trim();
+        if (raw && raw !== t) out.add(raw.replace(/^(?:der|die|das|ein|eine|einen|einem|sich)\s+/, '').trim());     // mit eingetipptem jdn/etw
         if (!t) return;
-        out.add(t);
-        const b = t.replace(/^(?:der|die|das|ein|eine|einen|einem|sich)\s+/, '').trim();
-        if (b) out.add(b);
+        const words = t.split(' ');
+        const forms = [t];
+        if (words.length >= 2 && DE_PREP.has(words[words.length - 1])) forms.push(words.slice(0, -1).join(' '));   // "abstammen von": die Präposition am Ende darf fehlen
+        forms.forEach((f) => {
+            out.add(f);
+            const b = f.replace(/^(?:der|die|das|ein|eine|einen|einem|sich)\s+/, '').trim();       // Artikel und "sich" sind nicht nötig
+            if (b) out.add(b);
+        });
     };
-    splitTop(de, /[;,]/).forEach((part) => {
+    splitTop(de, /[;,]/).forEach((part0) => {
+        const hier = /^\s*hier\s*:/i.test(part0);
+        const part = part0.replace(/^\s*hier\s*:\s*/i, '');          // "hier:" ist ein Hinweis, kein Teil der Antwort
         parenVariants(part).forEach((v) => {
-            const c = cleanDe(v).replace(DE_PLACEHOLDER, ' ').replace(/\s+/g, ' ').trim();
-            slashAlts(c).forEach(add);
+            placeholderVariants(v).forEach((pv) => {
+                slashAlts(cleanDe(pv)).forEach((x) => { add(x); if (hier) add(`hier ${x}`); });
+            });
         });
     });
     return [...out];

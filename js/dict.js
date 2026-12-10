@@ -231,6 +231,37 @@ function hunEdit(w, lang) {
 /** Der erste Buchstabe wird nur bei typischen OCR-Verwechslungen (l/I ...) geändert, nie gelöscht oder eingefügt (Asexuell bleibt Asexuell) */
 const firstOk = (w, c) => c[0] === w[0] || isSimilar(c[0], w[0]);
 
+/** Typische Fehllesungen von Umlauten durch das englische Modell: ü als ii, li oder i, ä als d, dazu a/o/u ohne Striche.
+    Gibt das Wort zurück, wenn genau eine Umlaut-Form (höchstens zwei Ersetzungen) im Wörterbuch steht. */
+const UMLAUT_MISREADS = [['ii', 'ü'], ['li', 'ü'], ['i', 'ü'], ['u', 'ü'], ['a', 'ä'], ['o', 'ö'], ['d', 'ä']];
+function umlautMisread(w, lang) {
+    const occ = [];
+    UMLAUT_MISREADS.forEach(([from, to]) => {
+        for (let i = w.indexOf(from); i >= 0; i = w.indexOf(from, i + 1)) occ.push({ i, len: from.length, to });
+    });
+    if (!occ.length || occ.length > 14) return null;
+    const apply = (set) => {
+        let out = '';
+        let pos = 0;
+        for (const o of [...set].sort((a, b) => a.i - b.i)) {
+            if (o.i < pos) return null;                           // überlappende Ersetzungen
+            out += w.slice(pos, o.i) + o.to;
+            pos = o.i + o.len;
+        }
+        return out + w.slice(pos);
+    };
+    const hits = new Set();
+    for (let a = 0; a < occ.length; a++) {
+        const one = apply([occ[a]]);
+        if (one && wordKnown(one, lang)) hits.add(one);
+        for (let b = a + 1; b < occ.length; b++) {
+            const two = apply([occ[a], occ[b]]);
+            if (two && wordKnown(two, lang)) hits.add(two);
+        }
+    }
+    return hits.size === 1 ? [...hits][0] : null;
+}
+
 function suggestWord(word, lang, conf, opts = {}) {
     const d = dicts[lang];
     const w = word.toLowerCase();
@@ -248,6 +279,7 @@ function suggestWord(word, lang, conf, opts = {}) {
         if (c) return c;
         const h = hunAccent(w, lang);       // Hunspell schlägt auch kurze Wörter vor (fur → für), aber nur bei genau einem Akzent-Treffer
         if (h) return h;
+        if (lang === 'de' && w.length >= 4) { const m = umlautMisread(w, lang); if (m) return m; }
     }
     // 3) Einzelbuchstaben-Fehler, nur bei sehr unsicherer Erkennung (nicht beim Stichwort)
     if (!opts.noEdit && w.length >= 5) {

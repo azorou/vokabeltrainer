@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = 'v4';                       // bei größeren Änderungen hochzählen
+const VERSION = 'v5';                       // bei größeren Änderungen hochzählen
 const CORE_CACHE = `vokabeltrainer-core-${VERSION}`;
 const RUNTIME_CACHE = `vokabeltrainer-runtime-${VERSION}`;
 const CORE_ASSETS = [

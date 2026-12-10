@@ -422,6 +422,11 @@ function init() {
     $('move-form').addEventListener('submit', (e) => { e.preventDefault(); confirmMove(); });
     $('area-btn').addEventListener('click', () => openAreaDialog([]));
     $('sol-btn').addEventListener('click', () => openSolutionDialog([]));
+    $('col-add-btn').addEventListener('click', addStaged);
+    $('col-run-btn').addEventListener('click', runStaged);
+    $('col-clear-btn').addEventListener('click', () => { staged.length = 0; renderStaged(); });
+    $('col-kasten-img-btn').addEventListener('click', () => $('col-kasten-img').click());
+    $('col-kasten-img').addEventListener('change', async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) await readSolutionImage(f, 'col-kasten', 'col-msg'); });
     $('sol-form').addEventListener('submit', (e) => { e.preventDefault(); confirmSolutions(); });
     $('sol-cancel').addEventListener('click', () => $('sol-dialog').close());
     $('sol-img-btn').addEventListener('click', () => $('sol-img').click());

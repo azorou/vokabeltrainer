@@ -419,7 +419,7 @@ function makeContext() {
     return { l, manual: l.some(Boolean), auto: $('autodetect').checked, seen: new Set() };
 }
 
-async function handleBatchUpload(files) {
+async function handleBatchUpload(files, opts = {}) {
     files = [...files].filter((f) => (f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif|tiff?)$/i.test(f.name || ''));
     if (!files.length || isScanning) return;
     if (typeof Tesseract === 'undefined') {
@@ -439,6 +439,8 @@ async function handleBatchUpload(files) {
     setStatus('Initialisiere Texterkennung (beim ersten Mal ein größerer Download)...');
 
     const ctx = makeContext();
+    if (opts.path) { ctx.l = [0, 1, 2].map((k) => opts.path[k] || ''); ctx.manual = opts.path.length > 0; }
+    const pageWords = [];
     let step = '';
     let failed = 0, added = 0, solved = 0, boxes = 0, flags = 0, suggested = 0, italics = 0;
     let worker;
@@ -493,6 +495,7 @@ async function handleBatchUpload(files) {
                         } catch (err) { console.warn('Deutsch-Durchgang übersprungen:', err); }
                     }
                     try { italics += markItalicWords(words, page.canvas, secondColumnRange(words, page.canvas.width)); } catch (err) { console.warn('Kursiv-Erkennung übersprungen:', err); }
+                    if (opts.text) { pageWords.push({ words, width: page.canvas.width }); continue; }     // Text liefert die Wörter, das Bild die Spalten
                     const res = parsePage(words, page.canvas.width, headerText, ctx, lang, page.canvas.height);
                     added += addEntries(res.entries, lang);
                     solved += applySolutions(res.solutions, lang);
@@ -512,6 +515,11 @@ async function handleBatchUpload(files) {
         if (deuWorker) { try { await deuWorker.terminate(); } catch (e) { /* egal */ } }
     }
 
+    if (opts.text) {
+        const entries = parseFlowText(opts.text, lang, ctx.l.filter(Boolean), pageWords);
+        added += addEntries(entries, lang);
+        entries.forEach((e) => ctx.seen.add(e.path.join(' › ') || 'Ohne Bereich'));
+    }
     if (lang === 'fr' && autofixOn()) suggested = fillGapSuggestions('fr');
     isScanning = false;
     refreshAll();
@@ -524,6 +532,7 @@ async function handleBatchUpload(files) {
     } else {
         setStatus(`Keine neuen Vokabeln erkannt${failed ? ` (${failed} Bild(er) fehlgeschlagen)` : ''}. Prüfe, ob die richtige Sprache oben gewählt ist, und nutze gut lesbare Seiten mit 3 Spalten.`, 'error');
     }
+    return { added, solved, paths: [...ctx.seen] };
 }
 
 /* ================= Kursive Wörter erkennen (Neigung der senkrechten Striche) ================= */
@@ -573,8 +582,8 @@ function markItalicWords(words, canvas, range) {
 }
 
 /** Bild eines Lösungskastens lesen und den Text ins Feld der Eingabe schreiben (zum Prüfen) */
-async function readSolutionImage(file) {
-    const msg = (t, ok) => { const el = $('sol-msg'); el.textContent = t; el.style.color = ok ? '#2c6e2f' : '#c0392b'; el.hidden = !t; };
+async function readSolutionImage(file, textId = 'sol-text', msgId = 'sol-msg') {
+    const msg = (t, ok) => { const el = $(msgId); el.textContent = t; el.style.color = ok ? '#2c6e2f' : '#c0392b'; el.hidden = !t; };
     if (typeof Tesseract === 'undefined') { msg('Die Texterkennung ist nicht geladen (Internet nötig).'); return; }
     msg('Lese den Kasten...', true);
     let worker;
@@ -585,7 +594,7 @@ async function readSolutionImage(file) {
         try { await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' }); } catch (e) { /* optional */ }
         const { data } = await worker.recognize(canvas);
         const text = (data.text || '').replace(/[|¦]/g, ' ').trim();
-        $('sol-text').value = text;
+        $(textId).value = text;
         const n = Object.keys(parseSolutionText(text)).length;
         msg(n ? `${n} Lösungen gelesen. Bitte kurz prüfen, dann „Zuordnen“ drücken.` : 'Keine Lösungen erkannt. Bitte den Text im Feld von Hand ergänzen.', !!n);
     } catch (err) {
@@ -597,6 +606,78 @@ async function readSolutionImage(file) {
 }
 
 /* ================= Import ohne Foto: Text, Tabelle (CSV/Excel/Quizlet) und PDF mit Textebene ================= */
+/* ================= Seiten sammeln: Foto, Text und Lösungskasten, erst am Ende gemeinsam einlesen ================= */
+const staged = [];
+let stagedRunning = false;
+function renderStaged() {
+    const ul = $('col-list');
+    ul.textContent = '';
+    staged.forEach((sp, k) => {
+        const li = document.createElement('li');
+        const parts = [];
+        if (sp.files.length) parts.push(`${sp.files.length} Foto${sp.files.length > 1 ? 's' : ''}`);
+        if (sp.text) parts.push(`Text (${sp.text.split(/\s+/).length} Wörter)`);
+        if (sp.kasten) parts.push('Lösungskasten');
+        li.append(`${k + 1}. ${parts.join(' + ')} · ${sp.path.join(' › ') || 'Bereich automatisch'} `);
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'mini secondary';
+        rm.textContent = 'Entfernen';
+        rm.setAttribute('aria-label', `Seite ${k + 1} entfernen`);
+        rm.addEventListener('click', () => { staged.splice(k, 1); renderStaged(); });
+        li.append(rm);
+        ul.append(li);
+    });
+    $('col-run-btn').hidden = !staged.length;
+    $('col-clear-btn').hidden = !staged.length;
+}
+function addStaged() {
+    const files = [...$('col-img').files].filter((f) => (f.type || '').startsWith('image/'));
+    const text = $('col-text').value.trim();
+    const kasten = $('col-kasten').value.trim();
+    if (!files.length && !text && !kasten) { setStatus('Bitte ein Foto, Text oder einen Lösungskasten angeben.', 'error'); return; }
+    staged.push({ files, text, kasten, path: readPathFields().filter(Boolean) });
+    $('col-img').value = '';
+    $('col-text').value = '';
+    $('col-kasten').value = '';
+    renderStaged();
+    setStatus(`Seite ${staged.length} zur Liste hinzugefügt. Weitere Seiten hinzufügen oder „Alle Seiten einlesen“ drücken.`, 'ok');
+}
+function applyKastenText(text, keys) {
+    const map = parseSolutionText(text);
+    if (!Object.keys(map).length) return 0;
+    return keys.reduce((n, key) => n + applySolutions([{ key, map }], currentLang), 0);
+}
+async function runStaged() {
+    if (!staged.length || stagedRunning || isScanning) return;
+    stagedRunning = true;
+    let added = 0, solved = 0;
+    try {
+        for (let k = 0; k < staged.length; k++) {
+            const sp = staged[k];
+            setStatus(`Seite ${k + 1} von ${staged.length} wird eingelesen...`);
+            let paths = sp.path.length ? [sp.path.join(' › ')] : [];
+            if (sp.files.length) {
+                const res = (await handleBatchUpload(sp.files, { text: sp.text, path: sp.path })) || {};
+                added += res.added || 0;
+                solved += res.solved || 0;
+                if (!paths.length) paths = res.paths || [];
+            } else if (sp.text) {
+                const res = await importTextCore(sp.text, sp.path);
+                added += res.added;
+                if (!paths.length) paths = res.paths;
+            }
+            if (sp.kasten) solved += applyKastenText(sp.kasten, paths);
+        }
+        staged.length = 0;
+        renderStaged();
+        refreshAll();
+        setStatus(`Alle Seiten eingelesen: ${added} neue Vokabeln${solved ? `, ${solved} Lücken-Lösungen zugeordnet` : ''}.`, added || solved ? 'ok' : 'error');
+    } finally {
+        stagedRunning = false;
+    }
+}
+
 /** Text in Vokabeln umwandeln. Pro Zeile: Stichwort, Deutsch, optional Satz, optional Bereich.
     Trenner: Tab (Quizlet, Excel), Semikolon (CSV) oder " - " bzw. " = ". Zeilen mit # setzen den Bereich ("# Unité 1 > Volet 2"). */
 function parseTextVocab(text, lang, basePath) {
@@ -623,18 +704,22 @@ function parseTextVocab(text, lang, basePath) {
     });
     return out;
 }
-async function importTextClick() {
-    const text = $('txt-input').value;
-    if (!text.trim()) { setStatus('Bitte zuerst Text einfügen oder eine Datei laden.', 'error'); return; }
-    const ctx = makeContext();
+/** Text in Vokabeln umwandeln und anlegen (gemeinsam für den Einzelimport und die Sammelliste) */
+async function importTextCore(text, path) {
     if (/\[[^\]\n]{2,}\]/.test(text) && autofixOn()) {      // Wörterbücher helfen, Deutsch und Satz zu trennen
         setStatus('Lade Wörterbücher...');
         try { await ensureDicts([currentLang === 'fr' ? 'fr' : 'en', 'de']); } catch (e) { /* ohne weiter */ }
     }
-    const entries = parseTextVocab(text, currentLang, ctx.l.filter(Boolean));
+    const entries = parseTextVocab(text, currentLang, path);
+    const added = entries.length ? addEntries(entries, currentLang) : 0;
+    const sug = currentLang === 'fr' && entries.length ? fillGapSuggestions('fr') : 0;
+    return { entries, added, sug, paths: [...new Set(entries.map((e) => e.path.join(' › ')))] };
+}
+async function importTextClick() {
+    const text = $('txt-input').value;
+    if (!text.trim()) { setStatus('Bitte zuerst Text einfügen oder eine Datei laden.', 'error'); return; }
+    const { entries, added, sug } = await importTextCore(text, makeContext().l.filter(Boolean));
     if (!entries.length) { setStatus('Keine Vokabeln erkannt. Pro Zeile: Stichwort, dann Tab oder Semikolon, dann Deutsch (optional: Satz).', 'error'); return; }
-    const added = addEntries(entries, currentLang);
-    const sug = currentLang === 'fr' ? fillGapSuggestions('fr') : 0;
     $('txt-input').value = '';
     refreshAll();
     setStatus(`${added} Vokabeln übernommen${entries.length - added ? `, ${entries.length - added} waren schon vorhanden` : ''}${sug ? `, ${sug} Lücken-Lösungen aus dem Stichwort abgeleitet` : ''}.`, 'ok');
